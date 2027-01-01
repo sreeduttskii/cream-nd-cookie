@@ -1,0 +1,719 @@
+// CREAM nd COOKIE — Online Application Logic (Supabase + E2EE + WebRTC)
+window._cncTabId = Math.random().toString(36).slice(2);
+
+const MAX_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
+
+const DEFAULT_AVATAR =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="50" fill="#C88A4B"/><text x="50" y="64" font-size="48" text-anchor="middle">🍪</text></svg>`
+  );
+
+// IndexedDB fallback for local encrypted file cache
+const FileDB = {
+  db: null,
+  async open() {
+    if (this.db) return this.db;
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open('cnc_files_db', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('files', { keyPath: 'id' });
+      req.onsuccess = () => {
+        this.db = req.result;
+        resolve(this.db);
+      };
+      req.onerror = () => reject(req.error);
+    });
+  },
+  async put(record) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('files', 'readwrite');
+      tx.objectStore('files').put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+  async get(id) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('files', 'readonly');
+      const req = tx.objectStore('files').get(id);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  },
+};
+
+const State = {
+  user: null, // { id (uuid), userId, name, avatar }
+  viewMode: 'dm',
+  activeServerId: null,
+  activeRoomId: 'dm_cookie_crew',
+  servers: [],
+  dms: [
+    { id: 'dm_cookie_crew', name: 'Cookie Crew (Global)', icon: '🍪' },
+    { id: 'dm_cream_lounge', name: 'Cream Lounge', icon: '🥛' },
+  ],
+  msgSub: null,
+  mediaRecorder: null,
+  recChunks: [],
+  recTimerInt: null,
+  recSeconds: 0,
+  createMode: 'server',
+};
+
+function toEmail(identifier) {
+  const clean = identifier.trim().replace(/^@/, '').toLowerCase();
+  return clean.includes('@') ? clean : `${clean}@creamndcookie.app`;
+}
+
+// AUTHENTICATION
+const authScreen = document.getElementById('auth-screen');
+const appShell = document.getElementById('app-shell');
+const authError = document.getElementById('auth-error');
+
+document.getElementById('tab-login').onclick = () => {
+  document.getElementById('tab-login').classList.add('active');
+  document.getElementById('tab-signup').classList.remove('active');
+  document.getElementById('login-form').classList.remove('hidden');
+  document.getElementById('signup-form').classList.add('hidden');
+  authError.classList.add('hidden');
+};
+
+document.getElementById('tab-signup').onclick = () => {
+  document.getElementById('tab-signup').classList.add('active');
+  document.getElementById('tab-login').classList.remove('active');
+  document.getElementById('signup-form').classList.remove('hidden');
+  document.getElementById('login-form').classList.add('hidden');
+  authError.classList.add('hidden');
+};
+
+document.getElementById('signup-form').onsubmit = async (e) => {
+  e.preventDefault();
+  authError.classList.add('hidden');
+  const name = document.getElementById('signup-name').value.trim();
+  const userId = document.getElementById('signup-userid').value.trim().replace(/^@/, '').toLowerCase();
+  const password = document.getElementById('signup-password').value;
+  const email = toEmail(userId);
+
+  const { data, error } = await sb.auth.signUp({ email, password });
+  if (error) {
+    authError.textContent = error.message;
+    authError.classList.remove('hidden');
+    return;
+  }
+
+  if (data.user) {
+    await sb.from('profiles').upsert({
+      id: data.user.id,
+      user_id: userId,
+      display_name: name,
+      avatar_url: DEFAULT_AVATAR,
+    });
+    await CreamCrypto.generateIdentityKeyPair();
+    await enterApp(data.user);
+  }
+};
+
+document.getElementById('login-form').onsubmit = async (e) => {
+  e.preventDefault();
+  authError.classList.add('hidden');
+  const idInput = document.getElementById('login-identifier').value;
+  const password = document.getElementById('login-password').value;
+  const email = toEmail(idInput);
+
+  const { data, error } = await sb.auth.signInWithPassword({ email, password });
+  if (error) {
+    authError.textContent = error.message;
+    authError.classList.remove('hidden');
+    return;
+  }
+  await enterApp(data.user);
+};
+
+async function enterApp(authUser) {
+  const { data: profile } = await sb
+    .from('profiles')
+    .select('*')
+    .eq('id', authUser.id)
+    .maybeSingle();
+
+  const fallbackHandle = authUser.email.split('@')[0];
+  State.user = {
+    id: authUser.id,
+    userId: profile?.user_id || fallbackHandle,
+    name: profile?.display_name || fallbackHandle,
+    avatar: profile?.avatar_url || DEFAULT_AVATAR,
+  };
+
+  authScreen.classList.add('hidden');
+  appShell.classList.remove('hidden');
+  renderUserPanel();
+  await loadServers();
+  renderServers();
+  renderSidebar();
+  await switchRoom(State.activeRoomId);
+}
+
+document.getElementById('btn-logout').onclick = async () => {
+  await sb.auth.signOut();
+  State.user = null;
+  appShell.classList.add('hidden');
+  authScreen.classList.remove('hidden');
+};
+
+function renderUserPanel() {
+  document.getElementById('current-user-name').textContent = State.user.name;
+  document.getElementById('current-user-id').textContent = `@${State.user.userId}`;
+  document.getElementById('current-user-avatar').src = State.user.avatar || DEFAULT_AVATAR;
+}
+
+// SERVERS & CHANNELS
+async function loadServers() {
+  const { data: srvs } = await sb.from('servers').select('*').order('created_at', { ascending: true });
+  const { data: chs } = await sb.from('channels').select('*').order('created_at', { ascending: true });
+
+  if (srvs && srvs.length > 0) {
+    State.servers = srvs.map((s) => ({
+      ...s,
+      channels: (chs || []).filter((c) => c.server_id === s.id),
+    }));
+  } else {
+    State.servers = [
+      {
+        id: 'srv_cookie_club',
+        name: 'Cookie Club',
+        icon: '🍪',
+        channels: [
+          { id: 'ch_general', name: 'general', type: 'text' },
+          { id: 'ch_voice_lounge', name: 'Voice Lounge', type: 'voice' },
+        ],
+      },
+    ];
+  }
+}
+
+function renderServers() {
+  const list = document.getElementById('server-list');
+  list.innerHTML = '';
+  document.getElementById('btn-home-dms').classList.toggle('active', State.viewMode === 'dm');
+
+  State.servers.forEach((srv) => {
+    const btn = document.createElement('button');
+    btn.className = `server-icon ${State.viewMode === 'server' && State.activeServerId === srv.id ? 'active' : ''}`;
+    btn.textContent = srv.icon || '🍪';
+    btn.title = srv.name;
+    btn.onclick = () => {
+      State.viewMode = 'server';
+      State.activeServerId = srv.id;
+      const firstCh = srv.channels?.[0]?.id || 'ch_general';
+      renderServers();
+      renderSidebar();
+      switchRoom(firstCh);
+    };
+    list.appendChild(btn);
+  });
+}
+
+document.getElementById('btn-home-dms').onclick = () => {
+  State.viewMode = 'dm';
+  State.activeServerId = null;
+  renderServers();
+  renderSidebar();
+  switchRoom(State.dms[0].id);
+};
+
+function renderSidebar() {
+  const list = document.getElementById('channel-list');
+  const title = document.getElementById('sidebar-title');
+  list.innerHTML = '';
+
+  if (State.viewMode === 'dm') {
+    title.textContent = 'Direct Messages & Groups';
+    const label = document.createElement('div');
+    label.className = 'channel-section-label';
+    label.textContent = 'Encrypted Chats';
+    list.appendChild(label);
+
+    State.dms.forEach((dm) => {
+      const btn = document.createElement('button');
+      btn.className = `channel-item ${State.activeRoomId === dm.id ? 'active' : ''}`;
+      btn.innerHTML = `<span>${dm.icon || '🍪'}</span><span>${dm.name}</span>`;
+      btn.onclick = () => switchRoom(dm.id);
+      list.appendChild(btn);
+    });
+  } else {
+    const srv = State.servers.find((s) => s.id === State.activeServerId);
+    if (!srv) return;
+    title.textContent = srv.name;
+
+    const textLabel = document.createElement('div');
+    textLabel.className = 'channel-section-label';
+    textLabel.textContent = 'Text Channels';
+    list.appendChild(textLabel);
+
+    (srv.channels || [])
+      .filter((c) => c.type === 'text')
+      .forEach((ch) => {
+        const btn = document.createElement('button');
+        btn.className = `channel-item ${State.activeRoomId === ch.id ? 'active' : ''}`;
+        btn.innerHTML = `<span>#</span><span>${ch.name}</span>`;
+        btn.onclick = () => switchRoom(ch.id);
+        list.appendChild(btn);
+      });
+
+    const voiceLabel = document.createElement('div');
+    voiceLabel.className = 'channel-section-label';
+    voiceLabel.textContent = 'Voice & Video Channels';
+    list.appendChild(voiceLabel);
+
+    (srv.channels || [])
+      .filter((c) => c.type === 'voice')
+      .forEach((ch) => {
+        const btn = document.createElement('button');
+        btn.className = `channel-item ${State.activeRoomId === ch.id ? 'active' : ''}`;
+        btn.innerHTML = `<span>🔊</span><span>${ch.name}</span>`;
+        btn.onclick = () => {
+          switchRoom(ch.id);
+          startWebRTCCall({ video: false });
+        };
+        list.appendChild(btn);
+      });
+  }
+  updateChatHeader();
+}
+
+function updateChatHeader() {
+  let name = State.activeRoomId;
+  let icon = '#';
+  if (State.viewMode === 'dm') {
+    const dm = State.dms.find((d) => d.id === State.activeRoomId);
+    if (dm) {
+      name = dm.name;
+      icon = dm.icon || '🍪';
+    }
+  } else {
+    const srv = State.servers.find((s) => s.id === State.activeServerId);
+    const ch = srv?.channels?.find((c) => c.id === State.activeRoomId);
+    if (ch) {
+      name = ch.name;
+      icon = ch.type === 'voice' ? '🔊' : '#';
+    }
+  }
+  document.getElementById('chat-title').textContent = name;
+  document.getElementById('chat-icon').textContent = icon;
+  document.getElementById('message-input').placeholder = `Message ${name} (E2EE)...`;
+}
+
+// ROOM SWITCHING & REALTIME MESSAGES
+async function switchRoom(roomId) {
+  State.activeRoomId = roomId;
+  renderSidebar();
+  CreamRTC.subscribeRoom(roomId);
+
+  if (State.msgSub) {
+    sb.removeChannel(State.msgSub);
+  }
+  State.msgSub = sb
+    .channel(`msgs:${roomId}`)
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${roomId}` },
+      () => renderMessages()
+    )
+    .subscribe();
+
+  await renderMessages();
+}
+
+async function renderMessages() {
+  const feed = document.getElementById('message-feed');
+  feed.innerHTML = '';
+  const roomId = State.activeRoomId;
+  const key = await CreamCrypto.getOrCreateRoomKey(roomId);
+
+  const { data: msgs } = await sb
+    .from('messages')
+    .select('*')
+    .eq('room_id', roomId)
+    .order('created_at', { ascending: true })
+    .limit(100);
+
+  if (!msgs || msgs.length === 0) {
+    feed.innerHTML = `<div style="text-align:center;color:var(--muted-cocoa);margin-top:40px;">
+      🍪 Welcome to <strong>CREAM nd COOKIE</strong>!<br/>
+      All messages, voice notes, and files (up to 20MB) here are <strong>End-to-End Encrypted</strong>.
+    </div>`;
+    return;
+  }
+
+  for (const m of msgs) {
+    const row = document.createElement('div');
+    row.className = `message-row ${m.sender_id === State.user.id ? 'own' : ''}`;
+
+    let text = '';
+    if (m.ciphertext && m.iv) {
+      try {
+        text = await CreamCrypto.decryptText(key, m.iv, m.ciphertext);
+      } catch {
+        text = '🔒 [Encrypted with another device key]';
+      }
+    }
+
+    const timeStr = new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    row.innerHTML = `
+      <img class="avatar" src="${m.sender_avatar || DEFAULT_AVATAR}" alt="avatar" />
+      <div class="message-body">
+        <div class="message-meta">
+          <span class="msg-author">${escapeHtml(m.sender_name)}</span>
+          <span class="msg-handle">@${escapeHtml(m.sender_handle)}</span>
+          <span class="msg-time">${timeStr}</span>
+        </div>
+        ${text ? `<div class="msg-text">${escapeHtml(text)}</div>` : ''}
+      </div>
+    `;
+
+    if (m.file_path) {
+      const attDiv = document.createElement('div');
+      attDiv.className = 'msg-attachment';
+      const fileRec = await FileDB.get(m.file_path);
+      if (fileRec) {
+        try {
+          const decBuf = await CreamCrypto.decryptBytes(key, fileRec.iv, fileRec.data);
+          const blob = new Blob([decBuf], { type: fileRec.mime });
+          const url = URL.createObjectURL(blob);
+
+          if (fileRec.mime.startsWith('audio/')) {
+            const audio = document.createElement('audio');
+            audio.controls = true;
+            audio.src = url;
+            attDiv.appendChild(audio);
+          } else if (fileRec.mime.startsWith('image/')) {
+            const img = document.createElement('img');
+            img.src = url;
+            attDiv.appendChild(img);
+          } else if (fileRec.mime.startsWith('video/')) {
+            const vid = document.createElement('video');
+            vid.controls = true;
+            vid.src = url;
+            attDiv.appendChild(vid);
+          }
+
+          const link = document.createElement('a');
+          link.className = 'download-link';
+          link.href = url;
+          link.download = fileRec.name;
+          link.textContent = `📎 ${fileRec.name} (${(fileRec.size / 1024 / 1024).toFixed(2)} MB)`;
+          attDiv.appendChild(link);
+        } catch {
+          attDiv.textContent = '🔒 Encrypted attachment';
+        }
+      } else {
+        attDiv.textContent = `📎 ${m.file_name || 'Attachment'}`;
+      }
+      row.querySelector('.message-body').appendChild(attDiv);
+    }
+
+    feed.appendChild(row);
+  }
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// SEND TEXT MESSAGE
+document.getElementById('message-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('message-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+
+  const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
+  const enc = await CreamCrypto.encryptText(key, text);
+
+  await sb.from('messages').insert({
+    id: 'msg_' + Date.now() + '_' + Math.random().toString(36).slice(2),
+    room_id: State.activeRoomId,
+    sender_id: State.user.id,
+    sender_handle: State.user.userId,
+    sender_name: State.user.name,
+    sender_avatar: State.user.avatar,
+    iv: enc.iv,
+    ciphertext: enc.ciphertext,
+  });
+};
+
+// FILE SHARING (UP TO 20MB)
+document.getElementById('btn-attach-file').onclick = () => document.getElementById('file-input').click();
+
+document.getElementById('file-input').onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  if (file.size > MAX_FILE_BYTES) {
+    alert('File exceeds the 20MB limit.');
+    return;
+  }
+
+  const buf = await file.arrayBuffer();
+  const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
+  const enc = await CreamCrypto.encryptBytes(key, buf);
+  const fileId = 'file_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+
+  await FileDB.put({
+    id: fileId,
+    name: file.name,
+    mime: file.type || 'application/octet-stream',
+    size: file.size,
+    iv: enc.iv,
+    data: enc.data,
+  });
+
+  await sb.from('messages').insert({
+    id: 'msg_' + Date.now(),
+    room_id: State.activeRoomId,
+    sender_id: State.user.id,
+    sender_handle: State.user.userId,
+    sender_name: State.user.name,
+    sender_avatar: State.user.avatar,
+    file_path: fileId,
+    file_name: file.name,
+  });
+};
+
+// VOICE MESSAGE RECORDING
+const recBar = document.getElementById('voice-recording-bar');
+const recTimer = document.getElementById('rec-timer');
+
+document.getElementById('btn-record-voice').onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    State.recChunks = [];
+    State.mediaRecorder = new MediaRecorder(stream);
+    State.mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data.size > 0) State.recChunks.push(ev.data);
+    };
+    State.mediaRecorder.start();
+    State.recSeconds = 0;
+    recTimer.textContent = '00:00';
+    recBar.classList.remove('hidden');
+
+    State.recTimerInt = setInterval(() => {
+      State.recSeconds++;
+      const m = String(Math.floor(State.recSeconds / 60)).padStart(2, '0');
+      const s = String(State.recSeconds % 60).padStart(2, '0');
+      recTimer.textContent = `${m}:${s}`;
+    }, 1000);
+  } catch (err) {
+    alert('Microphone access denied or unavailable: ' + err.message);
+  }
+};
+
+function stopRecorderTracks() {
+  clearInterval(State.recTimerInt);
+  recBar.classList.add('hidden');
+  if (State.mediaRecorder && State.mediaRecorder.stream) {
+    State.mediaRecorder.stream.getTracks().forEach((t) => t.stop());
+  }
+}
+
+document.getElementById('btn-cancel-rec').onclick = () => {
+  if (State.mediaRecorder && State.mediaRecorder.state !== 'inactive') State.mediaRecorder.stop();
+  stopRecorderTracks();
+};
+
+document.getElementById('btn-send-rec').onclick = () => {
+  if (!State.mediaRecorder) return;
+  State.mediaRecorder.onstop = async () => {
+    const blob = new Blob(State.recChunks, { type: 'audio/webm' });
+    const buf = await blob.arrayBuffer();
+    const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
+    const enc = await CreamCrypto.encryptBytes(key, buf);
+    const fileId = 'voice_' + Date.now();
+
+    await FileDB.put({
+      id: fileId,
+      name: `voice-note-${Date.now()}.webm`,
+      mime: 'audio/webm',
+      size: blob.size,
+      iv: enc.iv,
+      data: enc.data,
+    });
+
+    await sb.from('messages').insert({
+      id: 'msg_' + Date.now(),
+      room_id: State.activeRoomId,
+      sender_id: State.user.id,
+      sender_handle: State.user.userId,
+      sender_name: State.user.name,
+      sender_avatar: State.user.avatar,
+      file_path: fileId,
+      file_name: 'Voice Note',
+    });
+  };
+  State.mediaRecorder.stop();
+  stopRecorderTracks();
+};
+
+// WEBRTC CALLS & SCREEN SHARE
+const callStage = document.getElementById('call-stage');
+const localVideo = document.getElementById('local-video');
+const remoteVideo = document.getElementById('remote-video');
+
+CreamRTC.init(
+  (remoteStream) => {
+    remoteVideo.srcObject = remoteStream;
+  },
+  () => {
+    callStage.classList.add('hidden');
+    localVideo.srcObject = null;
+    remoteVideo.srcObject = null;
+  }
+);
+
+async function startWebRTCCall(opts) {
+  try {
+    const stream = await CreamRTC.startCall(State.activeRoomId, opts);
+    localVideo.srcObject = stream;
+    callStage.classList.remove('hidden');
+  } catch (err) {
+    alert('Could not start call/screen share: ' + err.message);
+  }
+}
+
+document.getElementById('btn-voice-call').onclick = () => startWebRTCCall({ video: false });
+document.getElementById('btn-video-call').onclick = () => startWebRTCCall({ video: true });
+document.getElementById('btn-screen-share').onclick = () => startWebRTCCall({ screen: true });
+
+document.getElementById('btn-toggle-mic').onclick = (e) => {
+  const on = CreamRTC.toggleMic();
+  e.target.textContent = on ? '🎙️ Mute' : '🔇 Unmute';
+};
+
+document.getElementById('btn-toggle-cam').onclick = (e) => {
+  const on = CreamRTC.toggleCam();
+  e.target.textContent = on ? '📷 Cam' : '📷 Cam Off';
+};
+
+document.getElementById('btn-toggle-screen').onclick = async () => {
+  try {
+    const screenStream = await CreamRTC.shareScreen();
+    localVideo.srcObject = screenStream;
+  } catch (err) {
+    alert('Screen share cancelled: ' + err.message);
+  }
+};
+
+document.getElementById('btn-end-call').onclick = () => CreamRTC.endCall(true);
+
+// E2EE INFO
+document.getElementById('btn-e2ee-info').onclick = async () => {
+  const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
+  const fp = await CreamCrypto.getKeyFingerprint(key);
+  alert(`🔒 End-to-End Encryption Active\n\nAlgorithm: AES-GCM 256-bit\nRoom Key Fingerprint:\n${fp}`);
+};
+
+// MODALS: PROFILE & CREATE SERVER/GROUP
+document.querySelectorAll('[data-close]').forEach((btn) => {
+  btn.onclick = () => document.getElementById(btn.dataset.close).classList.add('hidden');
+});
+
+function openProfileModal() {
+  document.getElementById('profile-preview-img').src = State.user.avatar || DEFAULT_AVATAR;
+  document.getElementById('profile-name-input').value = State.user.name;
+  document.getElementById('profile-userid-input').value = State.user.userId;
+  document.getElementById('profile-modal').classList.remove('hidden');
+}
+
+document.getElementById('btn-open-profile').onclick = openProfileModal;
+document.getElementById('btn-open-profile-text').onclick = openProfileModal;
+
+document.getElementById('profile-photo-input').onchange = (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    document.getElementById('profile-preview-img').src = reader.result;
+  };
+  reader.readAsDataURL(file);
+};
+
+document.getElementById('profile-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const newName = document.getElementById('profile-name-input').value.trim();
+  const newId = document.getElementById('profile-userid-input').value.trim().replace(/^@/, '').toLowerCase();
+  const newAvatar = document.getElementById('profile-preview-img').src;
+
+  await sb.from('profiles').upsert({
+    id: State.user.id,
+    user_id: newId,
+    display_name: newName,
+    avatar_url: newAvatar,
+  });
+
+  State.user.name = newName;
+  State.user.userId = newId;
+  State.user.avatar = newAvatar;
+  renderUserPanel();
+  document.getElementById('profile-modal').classList.add('hidden');
+};
+
+document.getElementById('btn-create-server').onclick = () => {
+  State.createMode = 'server';
+  document.getElementById('create-modal-title').textContent = 'Create New Server';
+  document.getElementById('create-modal').classList.remove('hidden');
+};
+
+document.getElementById('btn-create-group').onclick = () => {
+  State.createMode = State.viewMode === 'dm' ? 'group' : 'channel';
+  document.getElementById('create-modal-title').textContent =
+    State.createMode === 'group' ? 'Create Encrypted Group' : 'Create Channel';
+  document.getElementById('create-modal').classList.remove('hidden');
+};
+
+document.getElementById('create-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('create-name-input').value.trim();
+  const icon = document.getElementById('create-icon-input').value.trim() || '🍪';
+
+  if (State.createMode === 'server') {
+    const id = 'srv_' + Date.now();
+    const chId = 'ch_' + Date.now();
+    await sb.from('servers').insert({ id, name, icon, owner_id: State.user.id });
+    await sb.from('channels').insert({ id: chId, server_id: id, name: 'general', type: 'text' });
+    await loadServers();
+    State.viewMode = 'server';
+    State.activeServerId = id;
+    await switchRoom(chId);
+  } else if (State.createMode === 'group') {
+    const id = 'dm_' + Date.now();
+    State.dms.push({ id, name, icon });
+    await switchRoom(id);
+  } else {
+    const chId = 'ch_' + Date.now();
+    await sb.from('channels').insert({
+      id: chId,
+      server_id: State.activeServerId,
+      name: name.toLowerCase().replace(/\s+/g, '-'),
+      type: 'text',
+    });
+    await loadServers();
+    await switchRoom(chId);
+  }
+
+  document.getElementById('create-name-input').value = '';
+  document.getElementById('create-modal').classList.add('hidden');
+  renderServers();
+  renderSidebar();
+};
+
+// INIT SESSION
+(async () => {
+  const { data } = await sb.auth.getSession();
+  if (data?.session?.user) {
+    await enterApp(data.session.user);
+  }
+})();
