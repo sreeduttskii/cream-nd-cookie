@@ -139,6 +139,14 @@ async function enterApp(authUser) {
     .maybeSingle();
 
   const fallbackHandle = authUser.email.split('@')[0];
+  if (!profile) {
+    await sb.from('profiles').upsert({
+      id: authUser.id,
+      user_id: fallbackHandle,
+      display_name: fallbackHandle,
+      avatar_url: DEFAULT_AVATAR,
+    });
+  }
   State.user = {
     id: authUser.id,
     userId: profile?.user_id || fallbackHandle,
