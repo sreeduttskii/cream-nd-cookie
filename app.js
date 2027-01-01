@@ -147,6 +147,74 @@ function isMessageStarred(msgId) {
   return getStarredMessages().some((s) => s.id === msgId);
 }
 
+// Per-room helpers: Pin, Mute, Archive, Clear, Unread
+function getRoomListPref(key) {
+  return getJsonStore(key, []);
+}
+
+function toggleRoomListPref(key, roomId) {
+  const list = getRoomListPref(key);
+  const idx = list.indexOf(roomId);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(roomId);
+  setJsonStore(key, list);
+  return idx < 0;
+}
+
+function getClearedMap() {
+  return getJsonStore('cnc_cleared_at', {});
+}
+
+function getUnreadMap() {
+  return getJsonStore('cnc_unread_counts', {});
+}
+
+function clearUnread(roomId) {
+  const map = getUnreadMap();
+  if (map[roomId]) {
+    delete map[roomId];
+    setJsonStore('cnc_unread_counts', map);
+  }
+}
+
+function incrementUnread(roomId) {
+  const map = getUnreadMap();
+  map[roomId] = (map[roomId] || 0) + 1;
+  setJsonStore('cnc_unread_counts', map);
+}
+
+function getPollVotes() {
+  return getJsonStore('cnc_poll_votes', {});
+}
+
+function togglePollVote(msgId, optIdx) {
+  const votes = getPollVotes();
+  votes[msgId] = optIdx;
+  setJsonStore('cnc_poll_votes', votes);
+}
+
+function formatRichMessageText(rawText) {
+  const escaped = escapeHtml(rawText);
+  const withLinks = escaped.replace(
+    /(https?:\/\/[^\s<]+)/g,
+    '<a class="msg-row-link" href="$1" target="_blank" rel="noopener noreferrer">$1</a>'
+  );
+  return withLinks.replace(/@([a-z0-9_]+)/gi, '<span class="mention-chip">@$1</span>');
+}
+
+function updateRoomHeaderToggles() {
+  const pinned = getRoomListPref('cnc_pinned_rooms').includes(State.activeRoomId);
+  const muted = getRoomListPref('cnc_muted_rooms').includes(State.activeRoomId);
+  const archived = getRoomListPref('cnc_archived_rooms').includes(State.activeRoomId);
+  document.getElementById('btn-pin-chat')?.classList.toggle('active-toggle', pinned);
+  const muteBtn = document.getElementById('btn-mute-chat');
+  if (muteBtn) {
+    muteBtn.classList.toggle('active-toggle', muted);
+    muteBtn.textContent = muted ? '🔇' : '🔔';
+  }
+  document.getElementById('btn-archive-chat')?.classList.toggle('active-toggle', archived);
+}
+
 function toEmail(identifier) {
   const clean = identifier.trim().replace(/^@/, '').toLowerCase();
   return clean.includes('@') ? clean : `${clean}@creamndcookie.app`;
@@ -263,6 +331,18 @@ async function enterApp(authUser) {
   renderSidebar();
   renderStoriesAndNote();
   updateQuietBtn();
+  sb.channel('global:unread')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (payload) => {
+      const rId = payload.new?.room_id;
+      if (!rId || rId === State.activeRoomId) return;
+      if (payload.new?.sender_id === State.user?.id) return;
+      incrementUnread(rId);
+      renderSidebar();
+    })
+    .subscribe();
+  if (localStorage.getItem('cnc_app_pin')) {
+    document.getElementById('pin-modal').classList.remove('hidden');
+  }
   await switchRoom(State.activeRoomId);
 }
 
@@ -368,18 +448,38 @@ function renderSidebar() {
 
   if (State.viewMode === 'dm') {
     title.textContent = 'Direct Messages & Groups';
+    const pinned = getRoomListPref('cnc_pinned_rooms');
+    const archived = getRoomListPref('cnc_archived_rooms');
+    const unread = getUnreadMap();
+
+    const makeDmBtn = (dm) => {
+      const btn = document.createElement('button');
+      btn.className = `channel-item ${State.activeRoomId === dm.id ? 'active' : ''}`;
+      const pinIcon = pinned.includes(dm.id) ? '📌 ' : '';
+      const badge = unread[dm.id] ? `<span class="unread-badge">${unread[dm.id]}</span>` : '';
+      btn.innerHTML = `<span>${dm.icon || '🍪'}</span><span>${pinIcon}${escapeHtml(dm.name)}</span>${badge}`;
+      btn.onclick = () => switchRoom(dm.id);
+      return btn;
+    };
+
+    const activeDms = State.dms
+      .filter((d) => !archived.includes(d.id))
+      .sort((a, b) => Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)));
+    const archivedDms = State.dms.filter((d) => archived.includes(d.id));
+
     const label = document.createElement('div');
     label.className = 'channel-section-label';
     label.textContent = 'Encrypted Chats';
     list.appendChild(label);
+    activeDms.forEach((dm) => list.appendChild(makeDmBtn(dm)));
 
-    State.dms.forEach((dm) => {
-      const btn = document.createElement('button');
-      btn.className = `channel-item ${State.activeRoomId === dm.id ? 'active' : ''}`;
-      btn.innerHTML = `<span>${dm.icon || '🍪'}</span><span>${dm.name}</span>`;
-      btn.onclick = () => switchRoom(dm.id);
-      list.appendChild(btn);
-    });
+    if (archivedDms.length > 0) {
+      const archLabel = document.createElement('div');
+      archLabel.className = 'channel-section-label';
+      archLabel.textContent = `Archived (${archivedDms.length})`;
+      list.appendChild(archLabel);
+      archivedDms.forEach((dm) => list.appendChild(makeDmBtn(dm)));
+    }
   } else {
     const srv = State.servers.find((s) => s.id === State.activeServerId);
     if (!srv) return;
@@ -450,9 +550,14 @@ async function switchRoom(roomId) {
     document.getElementById('btn-vanish-toggle')?.classList.remove('active-toggle');
   }
   State.activeRoomId = roomId;
+  clearUnread(roomId);
+  const drafts = getJsonStore('cnc_drafts', {});
+  const draftInput = document.getElementById('message-input');
+  if (draftInput) draftInput.value = drafts[roomId] || '';
   document.querySelector('.server-rail')?.classList.remove('open');
   document.querySelector('.channel-sidebar')?.classList.remove('open');
   renderSidebar();
+  updateRoomHeaderToggles();
   applyRoomTheme();
   CreamRTC.subscribeRoom(roomId);
 
@@ -470,6 +575,7 @@ async function switchRoom(roomId) {
           payload.eventType === 'INSERT' &&
           payload.new?.sender_id !== State.user?.id &&
           !State.quietMode &&
+          !getRoomListPref('cnc_muted_rooms').includes(roomId) &&
           document.hidden &&
           'Notification' in window &&
           Notification.permission === 'granted'
@@ -517,9 +623,12 @@ async function renderMessages() {
 
   const reactionsMap = getReactionsMap();
   const query = (State.chatSearchQuery || '').trim().toLowerCase();
+  const clearedAt = getClearedMap()[roomId] || 0;
+  const pollVotes = getPollVotes();
   let renderedCount = 0;
 
   for (const m of msgs) {
+    if (clearedAt && new Date(m.created_at).getTime() <= clearedAt) continue;
     const row = document.createElement('div');
     row.className = `message-row ${m.sender_id === State.user.id ? 'own' : ''}`;
 
@@ -537,6 +646,27 @@ async function renderMessages() {
       if (!haystack.includes(query)) continue;
     }
     renderedCount++;
+
+    const isPoll = text.startsWith('__POLL__:');
+    let bodyHtml = '';
+    if (isPoll) {
+      try {
+        const poll = JSON.parse(text.slice('__POLL__:'.length));
+        const myVote = pollVotes[m.id];
+        bodyHtml = `<div class="poll-card"><strong>📊 ${escapeHtml(poll.q)}</strong>${poll.opts
+          .map(
+            (o, i) =>
+              `<button type="button" class="poll-opt-btn" data-poll-msg="${m.id}" data-poll-idx="${i}">${
+                myVote === i ? '✅ ' : ''
+              }${escapeHtml(o)}</button>`
+          )
+          .join('')}</div>`;
+      } catch {
+        bodyHtml = `<div class="msg-text">${formatRichMessageText(text)}</div>`;
+      }
+    } else if (text) {
+      bodyHtml = `<div class="msg-text">${formatRichMessageText(text)}</div>`;
+    }
 
     const timeStr = new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const ticks = m.sender_id === State.user.id ? ' ✓✓' : '';
@@ -556,16 +686,38 @@ async function renderMessages() {
           <span class="msg-handle">@${escapeHtml(m.sender_handle)}</span>
           <span class="msg-time">${timeStr}${ticks}</span>
         </div>
-        ${text ? `<div class="msg-text">${escapeHtml(text)}</div>` : ''}
+        ${bodyHtml}
         <div class="msg-actions">
           <button class="msg-act-btn" data-reply="${escapeHtml(text || 'Attachment')}">↩️</button>
           ${reactHtml}
+          ${text && !isPoll ? `<button class="msg-act-btn" data-translate="${m.id}" title="Translate">🌐</button>` : ''}
           <button class="msg-act-btn" data-star="${m.id}" title="Save / Star">${starred ? '🌟' : '⭐'}</button>
-          ${m.sender_id === State.user.id && text ? `<button class="msg-act-btn" data-edit="${m.id}" title="Edit">✏️</button>` : ''}
+          ${m.sender_id === State.user.id && text && !isPoll ? `<button class="msg-act-btn" data-edit="${m.id}" title="Edit">✏️</button>` : ''}
           ${m.sender_id === State.user.id ? `<button class="msg-act-btn" data-del="${m.id}" title="Unsend">🗑️</button>` : ''}
         </div>
       </div>
     `;
+
+    row.querySelectorAll('[data-poll-msg]').forEach((b) => {
+      b.addEventListener('click', () => {
+        togglePollVote(b.dataset.pollMsg, Number(b.dataset.pollIdx));
+        renderMessages();
+      });
+    });
+    row.querySelector('[data-translate]')?.addEventListener('click', async () => {
+      const lang = prompt('Translate to language code (e.g. hi, es, fr, de, en):', 'hi');
+      if (!lang) return;
+      try {
+        const res = await fetch(
+          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|${encodeURIComponent(lang.trim())}`
+        );
+        const json = await res.json();
+        const translated = json?.responseData?.translatedText || 'Translation unavailable';
+        alert(`🌐 Translation (${lang}):\n\n${translated}`);
+      } catch (err) {
+        alert('Translation failed: ' + err.message);
+      }
+    });
 
     // Double-tap to like with heart burst animation
     row.addEventListener('dblclick', () => {
@@ -686,6 +838,9 @@ document.getElementById('message-form').onsubmit = async (e) => {
   replyPrefix = '';
   document.getElementById('reply-bar').classList.add('hidden');
   input.value = '';
+  const drafts = getJsonStore('cnc_drafts', {});
+  delete drafts[State.activeRoomId];
+  setJsonStore('cnc_drafts', drafts);
 
   const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
   const enc = await CreamCrypto.encryptText(key, text);
@@ -1262,6 +1417,206 @@ document.getElementById('btn-story-reply')?.addEventListener('click', () => {
 if ('Notification' in window && Notification.permission === 'default') {
   Notification.requestPermission().catch(() => {});
 }
+
+// Drafts Auto-Save per room
+const msgInputEl = document.getElementById('message-input');
+msgInputEl?.addEventListener('input', () => {
+  const drafts = getJsonStore('cnc_drafts', {});
+  drafts[State.activeRoomId] = msgInputEl.value;
+  setJsonStore('cnc_drafts', drafts);
+});
+
+// Export Chat (.txt)
+document.getElementById('btn-export-chat')?.addEventListener('click', () => {
+  const rows = Array.from(document.querySelectorAll('#message-feed .message-row'));
+  const lines = rows.map((r) => {
+    const author = r.querySelector('.msg-author')?.textContent || 'User';
+    const time = r.querySelector('.msg-time')?.textContent || '';
+    const txt = r.querySelector('.msg-text')?.textContent || '[Attachment]';
+    return `[${time}] ${author}: ${txt}`;
+  });
+  const blob = new Blob([lines.join('\n') || 'No messages'], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `cream-nd-cookie-${State.activeRoomId}.txt`;
+  a.click();
+});
+
+// Font Size & Compact Mode Toggle (cycles Normal -> Large -> Compact)
+let displaySizeMode = 0;
+document.getElementById('btn-font-size')?.addEventListener('click', () => {
+  const feed = document.getElementById('message-feed');
+  displaySizeMode = (displaySizeMode + 1) % 3;
+  feed.style.fontSize = displaySizeMode === 1 ? '17px' : '';
+  feed.classList.toggle('compact-mode', displaySizeMode === 2);
+});
+
+// Helper to send encrypted text to a room
+async function sendEncryptedTextToRoom(roomId, plainText) {
+  const key = await CreamCrypto.getOrCreateRoomKey(roomId);
+  const enc = await CreamCrypto.encryptText(key, plainText);
+  const { error } = await sb.from('messages').insert({
+    id: 'msg_' + Date.now() + '_' + Math.random().toString(36).slice(2),
+    room_id: roomId,
+    sender_id: State.user.id,
+    sender_handle: State.user.userId,
+    sender_name: State.user.name,
+    sender_avatar: State.user.avatar,
+    iv: enc.iv,
+    ciphertext: enc.ciphertext,
+  });
+  if (error) alert('Failed to send: ' + error.message);
+}
+
+// Pin, Mute, Archive, Clear Chat
+document.getElementById('btn-pin-chat')?.addEventListener('click', () => {
+  toggleRoomListPref('cnc_pinned_rooms', State.activeRoomId);
+  updateRoomHeaderToggles();
+  renderSidebar();
+});
+
+document.getElementById('btn-mute-chat')?.addEventListener('click', () => {
+  toggleRoomListPref('cnc_muted_rooms', State.activeRoomId);
+  updateRoomHeaderToggles();
+});
+
+document.getElementById('btn-archive-chat')?.addEventListener('click', () => {
+  toggleRoomListPref('cnc_archived_rooms', State.activeRoomId);
+  updateRoomHeaderToggles();
+  renderSidebar();
+});
+
+document.getElementById('btn-clear-chat')?.addEventListener('click', () => {
+  if (!confirm('Clear your view of this chat?')) return;
+  const map = getClearedMap();
+  map[State.activeRoomId] = Date.now();
+  setJsonStore('cnc_cleared_at', map);
+  renderMessages();
+});
+
+// Shared Media & Links Modal
+document.getElementById('btn-shared-media')?.addEventListener('click', async () => {
+  const listEl = document.getElementById('media-list');
+  const { data: msgs } = await sb
+    .from('messages')
+    .select('*')
+    .eq('room_id', State.activeRoomId)
+    .order('created_at', { ascending: false })
+    .limit(100);
+  const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
+  const items = [];
+  for (const m of msgs || []) {
+    if (m.file_name) {
+      items.push(`<div class="starred-item">📎 <strong>${escapeHtml(m.file_name)}</strong> — ${escapeHtml(m.sender_name)}</div>`);
+    }
+    if (m.ciphertext && m.iv) {
+      try {
+        const t = await CreamCrypto.decryptText(key, m.iv, m.ciphertext);
+        const urls = t.match(/https?:\/\/[^\s]+/g);
+        if (urls) {
+          urls.forEach((u) => {
+            items.push(`<div class="starred-item">🔗 <a class="msg-row-link" href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer">${escapeHtml(u)}</a></div>`);
+          });
+        }
+      } catch {}
+    }
+  }
+  listEl.innerHTML = items.length ? items.join('') : '<p class="subtitle">No shared files or links in this chat yet.</p>';
+  document.getElementById('media-modal').classList.remove('hidden');
+});
+
+// Polls
+document.getElementById('btn-poll')?.addEventListener('click', () => {
+  document.getElementById('poll-modal').classList.remove('hidden');
+});
+
+document.getElementById('poll-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const q = document.getElementById('poll-question').value.trim();
+  const o1 = document.getElementById('poll-opt1').value.trim();
+  const o2 = document.getElementById('poll-opt2').value.trim();
+  await sendEncryptedTextToRoom(State.activeRoomId, `__POLL__:${JSON.stringify({ q, opts: [o1, o2] })}`);
+  document.getElementById('poll-modal').classList.add('hidden');
+  e.target.reset();
+});
+
+// Location Sharing
+document.getElementById('btn-location')?.addEventListener('click', () => {
+  if (!navigator.geolocation) {
+    alert('Geolocation is not supported on this device.');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    async (pos) => {
+      const { latitude, longitude } = pos.coords;
+      const url = `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}#map=15/${latitude}/${longitude}`;
+      await sendEncryptedTextToRoom(State.activeRoomId, `📍 Shared Location: ${url}`);
+    },
+    (err) => alert('Location permission denied: ' + err.message)
+  );
+});
+
+// Contact Card Sharing
+document.getElementById('btn-contact')?.addEventListener('click', async () => {
+  const handle = prompt('Enter friend @id to share as a contact card:');
+  if (!handle) return;
+  const clean = handle.trim().replace(/^@/, '').toLowerCase();
+  await sendEncryptedTextToRoom(State.activeRoomId, `👤 Contact Card: @${clean} — message them in Direct Messages!`);
+});
+
+// Scheduled Messages
+document.getElementById('btn-schedule')?.addEventListener('click', () => {
+  document.getElementById('schedule-modal').classList.remove('hidden');
+});
+
+document.getElementById('schedule-form')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = document.getElementById('sched-text').value.trim();
+  const mins = Math.max(1, Number(document.getElementById('sched-mins').value) || 1);
+  const targetRoom = State.activeRoomId;
+  document.getElementById('schedule-modal').classList.add('hidden');
+  e.target.reset();
+  alert(`⏰ Message scheduled to send in ${mins} minute(s) while this tab stays open.`);
+  setTimeout(() => {
+    sendEncryptedTextToRoom(targetRoom, text);
+  }, mins * 60 * 1000);
+});
+
+// App Lock (4-digit PIN)
+document.getElementById('btn-app-lock')?.addEventListener('click', () => {
+  const existing = localStorage.getItem('cnc_app_pin');
+  if (existing) {
+    document.getElementById('pin-modal-desc').textContent = 'Enter your 4-digit PIN to unlock.';
+    document.getElementById('pin-modal').classList.remove('hidden');
+  } else {
+    const pin = prompt('Set a 4-digit App Lock PIN:');
+    if (pin && /^\d{4}$/.test(pin)) {
+      localStorage.setItem('cnc_app_pin', pin);
+      alert('App Lock PIN set! Click 🔒 anytime to lock.');
+    }
+  }
+});
+
+document.getElementById('pin-form')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const entered = document.getElementById('pin-input').value;
+  if (entered === localStorage.getItem('cnc_app_pin')) {
+    document.getElementById('pin-input').value = '';
+    document.getElementById('pin-modal').classList.add('hidden');
+  } else {
+    alert('Incorrect PIN');
+  }
+});
+
+// Keyboard Shortcuts (Ctrl+K search, Esc close modals)
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    document.getElementById('friend-search-input')?.focus();
+  } else if (e.key === 'Escape') {
+    document.querySelectorAll('.modal:not(#pin-modal)').forEach((m) => m.classList.add('hidden'));
+  }
+});
 
 // Minimal snowfall + ice cream & cookie background animation
 setInterval(() => {

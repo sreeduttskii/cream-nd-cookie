@@ -116,6 +116,14 @@
           <button id="btn-vanish-toggle" class="action-btn" title="Vanish Mode">👻</button>
           <button id="btn-chat-theme" class="action-btn" title="Chat Theme">🎨</button>
           <button id="btn-quiet-mode" class="action-btn" title="Quiet Mode (Mute Alerts)">🔕</button>
+          <button id="btn-pin-chat" class="action-btn" title="Pin / Unpin Chat">📌</button>
+          <button id="btn-mute-chat" class="action-btn" title="Mute This Chat">🔔</button>
+          <button id="btn-archive-chat" class="action-btn" title="Archive / Unarchive Chat">🗂️</button>
+          <button id="btn-clear-chat" class="action-btn" title="Clear My Chat View">🧹</button>
+          <button id="btn-shared-media" class="action-btn" title="Shared Media &amp; Links">🖼️</button>
+          <button id="btn-export-chat" class="action-btn" title="Export Chat (.txt)">📥</button>
+          <button id="btn-font-size" class="action-btn" title="Toggle Font Size">Aa</button>
+          <button id="btn-app-lock" class="action-btn" title="Set / Lock 4-Digit PIN">🔒</button>
           <button id="btn-theme-toggle" class="action-btn" title="Dark Chocolate Mode">🌙</button>
           <button id="btn-voice-call" class="action-btn" title="Start Voice Call">📞</button>
           <button id="btn-video-call" class="action-btn" title="Start Video Call">📹</button>
@@ -195,6 +203,10 @@
           <input type="file" id="file-input" class="hidden" />
           <button type="button" id="btn-attach-file" class="icon-btn" title="Share File (up to 20MB)">📎</button>
           <button type="button" id="btn-stickers" class="icon-btn" title="Stickers">😊</button>
+          <button type="button" id="btn-poll" class="icon-btn" title="Create Poll">📊</button>
+          <button type="button" id="btn-location" class="icon-btn" title="Share Location">📍</button>
+          <button type="button" id="btn-contact" class="icon-btn" title="Share Contact Card">👤</button>
+          <button type="button" id="btn-schedule" class="icon-btn" title="Schedule Message">⏰</button>
           <input type="text" id="message-input" placeholder="Message #general (E2EE)..." autocomplete="off" />
           <button type="button" id="btn-record-voice" class="icon-btn" title="Record Voice Message">🎙️</button>
           <button type="submit" class="btn-send">Send</button>
@@ -341,6 +353,77 @@
       <div class="modal-actions">
         <button type="button" class="btn-small" data-close="theme-modal">Close</button>
       </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SHARED MEDIA & LINKS -->
+  <div id="media-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>🖼️ Shared Media &amp; Links</h3>
+      <div id="media-list" class="starred-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-small" data-close="media-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE POLL -->
+  <div id="poll-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>📊 Create Poll</h3>
+      <form id="poll-form" class="modal-form">
+        <label>
+          Question
+          <input type="text" id="poll-question" placeholder="Cookies or ice cream?" required />
+        </label>
+        <label>
+          Option 1
+          <input type="text" id="poll-opt1" placeholder="Cookies 🍪" required />
+        </label>
+        <label>
+          Option 2
+          <input type="text" id="poll-opt2" placeholder="Ice Cream 🍦" required />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-small" data-close="poll-modal">Cancel</button>
+          <button type="submit" class="btn-primary">Send Poll</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SCHEDULE MESSAGE -->
+  <div id="schedule-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>⏰ Schedule Message</h3>
+      <form id="schedule-form" class="modal-form">
+        <label>
+          Message
+          <input type="text" id="sched-text" placeholder="Happy birthday! 🎉" required />
+        </label>
+        <label>
+          Send in (minutes)
+          <input type="number" id="sched-mins" min="1" max="1440" value="1" required />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-small" data-close="schedule-modal">Cancel</button>
+          <button type="submit" class="btn-primary">Schedule</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: APP LOCK PIN -->
+  <div id="pin-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>🔒 App Lock PIN</h3>
+      <p class="subtitle" id="pin-modal-desc">Enter your 4-digit PIN to unlock CREAM nd COOKIE.</p>
+      <form id="pin-form" class="modal-form">
+        <input type="password" id="pin-input" maxlength="4" pattern="\d{4}" placeholder="••••" required />
+        <div class="modal-actions">
+          <button type="submit" class="btn-primary">Unlock</button>
+        </div>
+      </form>
     </div>
   </div>
 
