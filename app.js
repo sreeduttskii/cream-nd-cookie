@@ -162,14 +162,21 @@ async function enterApp(authUser) {
   await switchRoom(State.activeRoomId);
 }
 
-async function loadDirectMessages() {
+async function loadDirectMessages(filter = '') {
   const baseDms = [
     { id: 'dm_cookie_crew', name: 'Cookie Crew (Global)', icon: '🍪' },
     { id: 'dm_cream_lounge', name: 'Cream Lounge', icon: '🥛' },
   ];
   const { data: profiles } = await sb.from('profiles').select('user_id, display_name');
+  const cleanFilter = filter.replace(/^@/, '');
   const friendDms = (profiles || [])
     .filter((p) => p.user_id && p.user_id !== State.user.userId)
+    .filter(
+      (p) =>
+        !cleanFilter ||
+        p.user_id.toLowerCase().includes(cleanFilter) ||
+        (p.display_name || '').toLowerCase().includes(cleanFilter)
+    )
     .map((p) => {
       const pair = [State.user.userId, p.user_id].sort().join('__');
       return { id: `dm_${pair}`, name: `${p.display_name} (@${p.user_id})`, icon: '💬' };
@@ -736,6 +743,36 @@ document.getElementById('create-form').onsubmit = async (e) => {
   renderServers();
   renderSidebar();
 };
+
+// Search friends by @id or name
+const friendSearchInput = document.getElementById('friend-search-input');
+if (friendSearchInput) {
+  friendSearchInput.oninput = async () => {
+    await loadDirectMessages(friendSearchInput.value.trim().toLowerCase());
+    if (State.viewMode === 'dm') renderSidebar();
+  };
+}
+
+// Mobile menu toggle
+const mobileMenuBtn = document.getElementById('btn-mobile-menu');
+if (mobileMenuBtn) {
+  mobileMenuBtn.onclick = () => {
+    document.querySelector('.server-rail').classList.toggle('open');
+    document.querySelector('.channel-sidebar').classList.toggle('open');
+  };
+}
+
+// Falling ice cream & cookie background animation
+setInterval(() => {
+  const treats = ['🍦', '🍨', '🍪', '🧁'];
+  const el = document.createElement('div');
+  el.className = 'falling-treat';
+  el.textContent = treats[Math.floor(Math.random() * treats.length)];
+  el.style.left = Math.random() * 100 + 'vw';
+  el.style.animationDuration = 6 + Math.random() * 5 + 's';
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 11000);
+}, 1800);
 
 // INIT SESSION
 (async () => {
