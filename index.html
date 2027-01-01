@@ -111,12 +111,37 @@
           </div>
         </div>
         <div class="chat-actions">
+          <button id="btn-chat-search" class="action-btn" title="Search Messages">🔍</button>
+          <button id="btn-starred-msgs" class="action-btn" title="Saved / Starred Messages">⭐</button>
+          <button id="btn-vanish-toggle" class="action-btn" title="Vanish Mode">👻</button>
+          <button id="btn-chat-theme" class="action-btn" title="Chat Theme">🎨</button>
+          <button id="btn-quiet-mode" class="action-btn" title="Quiet Mode (Mute Alerts)">🔕</button>
+          <button id="btn-theme-toggle" class="action-btn" title="Dark Chocolate Mode">🌙</button>
           <button id="btn-voice-call" class="action-btn" title="Start Voice Call">📞</button>
           <button id="btn-video-call" class="action-btn" title="Start Video Call">📹</button>
           <button id="btn-screen-share" class="action-btn" title="Share Screen">🖥️</button>
-          <button id="btn-e2ee-info" class="action-btn" title="Encryption Info">🛡️</button>
+          <button id="btn-e2ee-info" class="action-btn" title="Encryption &amp; Room Info">🛡️</button>
         </div>
       </header>
+
+      <!-- INLINE CHAT SEARCH BAR -->
+      <div id="chat-search-bar" class="chat-search-bar hidden">
+        <input type="text" id="chat-search-input" placeholder="Search messages in this chat..." autocomplete="off" />
+        <button id="btn-close-chat-search" class="btn-small" type="button">✕</button>
+      </div>
+
+      <!-- INSTAGRAM STORIES & NOTES STRIP -->
+      <div id="stories-strip" class="stories-strip">
+        <button id="btn-add-note" class="story-bubble note-bubble" type="button" title="Update your 60-char Note">
+          <span class="story-ring note-ring">💭</span>
+          <span id="my-note-label" class="story-name">Your Note</span>
+        </button>
+        <button id="btn-add-story" class="story-bubble" type="button" title="Post a 24h Story">
+          <span class="story-ring add-ring">＋</span>
+          <span class="story-name">Add Story</span>
+        </button>
+        <div id="stories-list" class="stories-list"></div>
+      </div>
 
       <!-- ACTIVE CALL / SCREEN SHARE STAGE -->
       <section id="call-stage" class="call-stage hidden">
@@ -143,6 +168,21 @@
 
       <!-- COMPOSER -->
       <footer class="composer-wrap">
+        <div id="typing-indicator" class="typing-indicator hidden"></div>
+        <div id="reply-bar" class="reply-bar hidden">
+          <span id="reply-preview">Replying to...</span>
+          <button id="btn-cancel-reply" class="btn-small" type="button">✕</button>
+        </div>
+        <div id="sticker-picker" class="sticker-picker hidden">
+          <button type="button" class="sticker-btn">🍪</button>
+          <button type="button" class="sticker-btn">🍦</button>
+          <button type="button" class="sticker-btn">🍨</button>
+          <button type="button" class="sticker-btn">🍩</button>
+          <button type="button" class="sticker-btn">☕</button>
+          <button type="button" class="sticker-btn">🧁</button>
+          <button type="button" class="sticker-btn">❤️</button>
+          <button type="button" class="sticker-btn">🔥</button>
+        </div>
         <div id="voice-recording-bar" class="voice-recording-bar hidden">
           <span class="rec-dot">●</span>
           <span id="rec-timer">00:00</span>
@@ -154,6 +194,7 @@
         <form id="message-form" class="composer">
           <input type="file" id="file-input" class="hidden" />
           <button type="button" id="btn-attach-file" class="icon-btn" title="Share File (up to 20MB)">📎</button>
+          <button type="button" id="btn-stickers" class="icon-btn" title="Stickers">😊</button>
           <input type="text" id="message-input" placeholder="Message #general (E2EE)..." autocomplete="off" />
           <button type="button" id="btn-record-voice" class="icon-btn" title="Record Voice Message">🎙️</button>
           <button type="submit" class="btn-send">Send</button>
@@ -182,7 +223,20 @@
           User ID
           <input type="text" id="profile-userid-input" required />
         </label>
+        <label>
+          Pronouns (optional)
+          <input type="text" id="profile-pronouns-input" placeholder="she/her, he/him, they/them" />
+        </label>
+        <label>
+          Bio (optional)
+          <input type="text" id="profile-bio-input" placeholder="Cookie lover &amp; late-night chatter 🍪" maxlength="120" />
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="profile-private-input" />
+          Private Account
+        </label>
         <div class="modal-actions">
+          <button type="button" class="btn-small" id="btn-show-qr">QR Card</button>
           <button type="button" class="btn-small" data-close="profile-modal">Cancel</button>
           <button type="submit" class="btn-primary">Save Profile</button>
         </div>
@@ -208,6 +262,85 @@
           <button type="submit" class="btn-primary">Create</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE STORY -->
+  <div id="story-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Post 24h Story</h3>
+      <form id="story-form" class="modal-form">
+        <label>
+          Story Caption
+          <input type="text" id="story-text-input" placeholder="Sharing a warm cookie moment! 🍪" maxlength="140" />
+        </label>
+        <label>
+          Story Photo (optional)
+          <input type="file" id="story-photo-input" accept="image/*" />
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" id="story-close-friends" />
+          Close Friends Only (Green Ring 💚)
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-small" data-close="story-modal">Cancel</button>
+          <button type="submit" class="btn-primary">Share Story</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: VIEW STORY -->
+  <div id="story-view-modal" class="modal hidden">
+    <div class="modal-card story-view-card">
+      <div class="story-view-header">
+        <strong id="story-view-author">User</strong>
+        <button type="button" class="btn-small" data-close="story-view-modal">✕</button>
+      </div>
+      <div id="story-view-body" class="story-view-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-primary" id="btn-story-reply">Reply in DM</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: STARRED / SAVED MESSAGES -->
+  <div id="starred-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>⭐ Saved / Starred Messages</h3>
+      <div id="starred-list" class="starred-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-small" data-close="starred-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: QR PROFILE CARD -->
+  <div id="qr-modal" class="modal hidden">
+    <div class="modal-card qr-card">
+      <h3>🍪 Share Your Profile</h3>
+      <canvas id="qr-canvas" width="180" height="180"></canvas>
+      <p id="qr-handle-label" class="subtitle">@user</p>
+      <div class="modal-actions">
+        <button type="button" class="btn-small" id="btn-copy-profile-link">Copy Link</button>
+        <button type="button" class="btn-small" data-close="qr-modal">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CHAT THEME PICKER -->
+  <div id="theme-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>🎨 Chat Theme</h3>
+      <div class="theme-grid">
+        <button type="button" class="theme-swatch" data-chat-theme="default">Cream &amp; Cookie</button>
+        <button type="button" class="theme-swatch" data-chat-theme="strawberry">🍓 Strawberry Milk</button>
+        <button type="button" class="theme-swatch" data-chat-theme="matcha">🍵 Matcha Cookie</button>
+        <button type="button" class="theme-swatch" data-chat-theme="espresso">☕ Midnight Espresso</button>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn-small" data-close="theme-modal">Close</button>
+      </div>
     </div>
   </div>
 

@@ -60,7 +60,92 @@ const State = {
   recTimerInt: null,
   recSeconds: 0,
   createMode: 'server',
+  chatSearchQuery: '',
+  vanishMode: false,
+  quietMode: localStorage.getItem('cnc_quiet_mode') === '1',
+  viewingStory: null,
 };
+
+function getJsonStore(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
+  } catch {
+    return fallback;
+  }
+}
+
+function setJsonStore(key, val) {
+  localStorage.setItem(key, JSON.stringify(val));
+}
+
+function getLocalProfileExtras() {
+  const uid = State.user?.userId || 'guest';
+  return getJsonStore(`cnc_profile_extra_${uid}`, {
+    pronouns: '',
+    bio: '',
+    isPrivate: false,
+    note: '',
+  });
+}
+
+function saveLocalProfileExtras(extras) {
+  const uid = State.user?.userId || 'guest';
+  setJsonStore(`cnc_profile_extra_${uid}`, extras);
+}
+
+function getRoomTheme(roomId) {
+  const themes = getJsonStore('cnc_room_themes', {});
+  return themes[roomId] || 'default';
+}
+
+function setRoomTheme(roomId, theme) {
+  const themes = getJsonStore('cnc_room_themes', {});
+  themes[roomId] = theme;
+  setJsonStore('cnc_room_themes', themes);
+}
+
+function applyRoomTheme() {
+  const feed = document.getElementById('message-feed');
+  if (!feed) return;
+  feed.classList.remove('theme-strawberry', 'theme-matcha', 'theme-espresso');
+  const t = getRoomTheme(State.activeRoomId);
+  if (t && t !== 'default') feed.classList.add(`theme-${t}`);
+  feed.classList.toggle('vanish-active', State.vanishMode);
+}
+
+function getReactionsMap() {
+  return getJsonStore('cnc_reactions', {});
+}
+
+function toggleReaction(msgId, emoji) {
+  const map = getReactionsMap();
+  const key = `${msgId}::${emoji}`;
+  const list = map[key] || [];
+  const me = State.user?.userId || 'me';
+  const idx = list.indexOf(me);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.push(me);
+  if (list.length === 0) delete map[key];
+  else map[key] = list;
+  setJsonStore('cnc_reactions', map);
+}
+
+function getStarredMessages() {
+  return getJsonStore('cnc_starred', []);
+}
+
+function toggleStarMessage(item) {
+  const list = getStarredMessages();
+  const idx = list.findIndex((s) => s.id === item.id);
+  if (idx >= 0) list.splice(idx, 1);
+  else list.unshift(item);
+  setJsonStore('cnc_starred', list);
+  return idx < 0;
+}
+
+function isMessageStarred(msgId) {
+  return getStarredMessages().some((s) => s.id === msgId);
+}
 
 function toEmail(identifier) {
   const clean = identifier.trim().replace(/^@/, '').toLowerCase();
@@ -176,6 +261,8 @@ async function enterApp(authUser) {
   await loadServers();
   renderServers();
   renderSidebar();
+  renderStoriesAndNote();
+  updateQuietBtn();
   await switchRoom(State.activeRoomId);
 }
 
@@ -358,10 +445,15 @@ function updateChatHeader() {
 
 // ROOM SWITCHING & REALTIME MESSAGES
 async function switchRoom(roomId) {
+  if (State.vanishMode && State.activeRoomId && State.activeRoomId !== roomId) {
+    State.vanishMode = false;
+    document.getElementById('btn-vanish-toggle')?.classList.remove('active-toggle');
+  }
   State.activeRoomId = roomId;
   document.querySelector('.server-rail')?.classList.remove('open');
   document.querySelector('.channel-sidebar')?.classList.remove('open');
   renderSidebar();
+  applyRoomTheme();
   CreamRTC.subscribeRoom(roomId);
 
   if (State.msgSub) {
@@ -371,9 +463,32 @@ async function switchRoom(roomId) {
     .channel(`msgs:${roomId}`)
     .on(
       'postgres_changes',
-      { event: 'INSERT', schema: 'public', table: 'messages', filter: `room_id=eq.${roomId}` },
-      () => renderMessages()
+      { event: '*', schema: 'public', table: 'messages', filter: `room_id=eq.${roomId}` },
+      (payload) => {
+        renderMessages();
+        if (
+          payload.eventType === 'INSERT' &&
+          payload.new?.sender_id !== State.user?.id &&
+          !State.quietMode &&
+          document.hidden &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          new Notification(`🍪 ${payload.new.sender_name || 'CREAM nd COOKIE'}`, {
+            body: 'Sent you an encrypted message',
+          });
+        }
+      }
     )
+    .on('broadcast', { event: 'typing' }, ({ payload }) => {
+      if (!payload || payload.userId === State.user?.userId) return;
+      const el = document.getElementById('typing-indicator');
+      if (!el) return;
+      el.textContent = `${payload.name || 'Someone'} is typing...`;
+      el.classList.remove('hidden');
+      clearTimeout(window._cncTypingHideTimer);
+      window._cncTypingHideTimer = setTimeout(() => el.classList.add('hidden'), 2200);
+    })
     .subscribe();
 
   await renderMessages();
@@ -400,6 +515,10 @@ async function renderMessages() {
     return;
   }
 
+  const reactionsMap = getReactionsMap();
+  const query = (State.chatSearchQuery || '').trim().toLowerCase();
+  let renderedCount = 0;
+
   for (const m of msgs) {
     const row = document.createElement('div');
     row.className = `message-row ${m.sender_id === State.user.id ? 'own' : ''}`;
@@ -413,18 +532,87 @@ async function renderMessages() {
       }
     }
 
+    if (query) {
+      const haystack = `${text} ${m.sender_name || ''} ${m.sender_handle || ''} ${m.file_name || ''}`.toLowerCase();
+      if (!haystack.includes(query)) continue;
+    }
+    renderedCount++;
+
     const timeStr = new Date(m.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const ticks = m.sender_id === State.user.id ? ' ✓✓' : '';
+    const starred = isMessageStarred(m.id);
+    const reactHtml = ['❤️', '🍪', '😂', '🔥']
+      .map((em) => {
+        const count = (reactionsMap[`${m.id}::${em}`] || []).length;
+        return `<button class="msg-act-btn ${count ? 'reaction-pill' : ''}" data-react="${em}">${em}${count ? ' ' + count : ''}</button>`;
+      })
+      .join('');
+
     row.innerHTML = `
       <img class="avatar" src="${m.sender_avatar || DEFAULT_AVATAR}" alt="avatar" />
       <div class="message-body">
         <div class="message-meta">
           <span class="msg-author">${escapeHtml(m.sender_name)}</span>
           <span class="msg-handle">@${escapeHtml(m.sender_handle)}</span>
-          <span class="msg-time">${timeStr}</span>
+          <span class="msg-time">${timeStr}${ticks}</span>
         </div>
         ${text ? `<div class="msg-text">${escapeHtml(text)}</div>` : ''}
+        <div class="msg-actions">
+          <button class="msg-act-btn" data-reply="${escapeHtml(text || 'Attachment')}">↩️</button>
+          ${reactHtml}
+          <button class="msg-act-btn" data-star="${m.id}" title="Save / Star">${starred ? '🌟' : '⭐'}</button>
+          ${m.sender_id === State.user.id && text ? `<button class="msg-act-btn" data-edit="${m.id}" title="Edit">✏️</button>` : ''}
+          ${m.sender_id === State.user.id ? `<button class="msg-act-btn" data-del="${m.id}" title="Unsend">🗑️</button>` : ''}
+        </div>
       </div>
     `;
+
+    // Double-tap to like with heart burst animation
+    row.addEventListener('dblclick', () => {
+      toggleReaction(m.id, '❤️');
+      const burst = document.createElement('span');
+      burst.className = 'heart-burst';
+      burst.textContent = '❤️';
+      row.appendChild(burst);
+      setTimeout(() => {
+        burst.remove();
+        renderMessages();
+      }, 450);
+    });
+
+    row.querySelector('[data-reply]')?.addEventListener('click', (ev) => {
+      replyPrefix = `> ${ev.target.dataset.reply.slice(0, 40)}\n`;
+      document.getElementById('reply-preview').textContent = `Replying: ${ev.target.dataset.reply.slice(0, 40)}`;
+      document.getElementById('reply-bar').classList.remove('hidden');
+      document.getElementById('message-input').focus();
+    });
+    row.querySelectorAll('[data-react]').forEach((b) => {
+      b.addEventListener('click', () => {
+        toggleReaction(m.id, b.dataset.react);
+        renderMessages();
+      });
+    });
+    row.querySelector('[data-star]')?.addEventListener('click', () => {
+      toggleStarMessage({
+        id: m.id,
+        roomId: m.room_id,
+        author: m.sender_name,
+        text: text || m.file_name || 'Attachment',
+        ts: m.created_at,
+      });
+      renderMessages();
+    });
+    row.querySelector('[data-edit]')?.addEventListener('click', async () => {
+      const updated = prompt('Edit your message:', text);
+      if (!updated || !updated.trim() || updated === text) return;
+      const enc = await CreamCrypto.encryptText(key, updated.trim());
+      await sb.from('messages').update({ iv: enc.iv, ciphertext: enc.ciphertext }).eq('id', m.id);
+      await renderMessages();
+    });
+    row.querySelector('[data-del]')?.addEventListener('click', async (ev) => {
+      await sb.from('messages').delete().eq('id', ev.target.dataset.del);
+      await renderMessages();
+    });
 
     if (m.file_path) {
       const attDiv = document.createElement('div');
@@ -441,6 +629,18 @@ async function renderMessages() {
             audio.controls = true;
             audio.src = url;
             attDiv.appendChild(audio);
+            const speedBtn = document.createElement('button');
+            speedBtn.type = 'button';
+            speedBtn.className = 'voice-speed-btn';
+            speedBtn.textContent = '1x';
+            const speeds = [1, 1.5, 2];
+            let sIdx = 0;
+            speedBtn.onclick = () => {
+              sIdx = (sIdx + 1) % speeds.length;
+              audio.playbackRate = speeds[sIdx];
+              speedBtn.textContent = `${speeds[sIdx]}x`;
+            };
+            attDiv.appendChild(speedBtn);
           } else if (fileRec.mime.startsWith('image/')) {
             const img = document.createElement('img');
             img.src = url;
@@ -480,8 +680,11 @@ function escapeHtml(str) {
 document.getElementById('message-form').onsubmit = async (e) => {
   e.preventDefault();
   const input = document.getElementById('message-input');
-  const text = input.value.trim();
-  if (!text) return;
+  const rawText = input.value.trim();
+  if (!rawText) return;
+  const text = replyPrefix ? `${replyPrefix}${rawText}` : rawText;
+  replyPrefix = '';
+  document.getElementById('reply-bar').classList.add('hidden');
   input.value = '';
 
   const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
@@ -702,9 +905,13 @@ document.querySelectorAll('[data-close]').forEach((btn) => {
 });
 
 function openProfileModal() {
+  const extras = getLocalProfileExtras();
   document.getElementById('profile-preview-img').src = State.user.avatar || DEFAULT_AVATAR;
   document.getElementById('profile-name-input').value = State.user.name;
   document.getElementById('profile-userid-input').value = State.user.userId;
+  document.getElementById('profile-pronouns-input').value = extras.pronouns || '';
+  document.getElementById('profile-bio-input').value = extras.bio || '';
+  document.getElementById('profile-private-input').checked = Boolean(extras.isPrivate);
   document.getElementById('profile-modal').classList.remove('hidden');
 }
 
@@ -726,6 +933,9 @@ document.getElementById('profile-form').onsubmit = async (e) => {
   const newName = document.getElementById('profile-name-input').value.trim();
   const newId = document.getElementById('profile-userid-input').value.trim().replace(/^@/, '').toLowerCase();
   const newAvatar = document.getElementById('profile-preview-img').src;
+  const pronouns = document.getElementById('profile-pronouns-input').value.trim();
+  const bio = document.getElementById('profile-bio-input').value.trim();
+  const isPrivate = document.getElementById('profile-private-input').checked;
 
   await sb.from('profiles').upsert({
     id: State.user.id,
@@ -737,6 +947,7 @@ document.getElementById('profile-form').onsubmit = async (e) => {
   State.user.name = newName;
   State.user.userId = newId;
   State.user.avatar = newAvatar;
+  saveLocalProfileExtras({ ...getLocalProfileExtras(), pronouns, bio, isPrivate });
   renderUserPanel();
   document.getElementById('profile-modal').classList.add('hidden');
 };
@@ -806,6 +1017,250 @@ if (mobileMenuBtn) {
     document.querySelector('.server-rail').classList.toggle('open');
     document.querySelector('.channel-sidebar').classList.toggle('open');
   };
+}
+
+// Dark Chocolate Mode toggle
+document.getElementById('btn-theme-toggle').onclick = (e) => {
+  document.body.classList.toggle('dark-chocolate');
+  e.target.textContent = document.body.classList.contains('dark-chocolate') ? '☀️' : '🌙';
+};
+
+// Sticker Picker
+const stickerPicker = document.getElementById('sticker-picker');
+document.getElementById('btn-stickers').onclick = () => stickerPicker.classList.toggle('hidden');
+document.querySelectorAll('.sticker-btn').forEach((btn) => {
+  btn.onclick = () => {
+    const input = document.getElementById('message-input');
+    input.value += btn.textContent;
+    stickerPicker.classList.add('hidden');
+    input.focus();
+  };
+});
+
+// Reply bar
+let replyPrefix = '';
+document.getElementById('btn-cancel-reply').onclick = () => {
+  replyPrefix = '';
+  document.getElementById('reply-bar').classList.add('hidden');
+};
+
+// Typing Indicator & Push Notifications
+let lastTypingSent = 0;
+document.getElementById('message-input').addEventListener('input', () => {
+  if (!State.msgSub || !State.user) return;
+  const now = Date.now();
+  if (now - lastTypingSent < 900) return;
+  lastTypingSent = now;
+  State.msgSub.send({
+    type: 'broadcast',
+    event: 'typing',
+    payload: { name: State.user.name, userId: State.user.userId },
+  });
+});
+
+// Inline Chat Search
+document.getElementById('btn-chat-search')?.addEventListener('click', () => {
+  const bar = document.getElementById('chat-search-bar');
+  bar.classList.toggle('hidden');
+  if (!bar.classList.contains('hidden')) document.getElementById('chat-search-input').focus();
+});
+
+document.getElementById('chat-search-input')?.addEventListener('input', (e) => {
+  State.chatSearchQuery = e.target.value;
+  renderMessages();
+});
+
+document.getElementById('btn-close-chat-search')?.addEventListener('click', () => {
+  State.chatSearchQuery = '';
+  document.getElementById('chat-search-input').value = '';
+  document.getElementById('chat-search-bar').classList.add('hidden');
+  renderMessages();
+});
+
+// Vanish Mode
+document.getElementById('btn-vanish-toggle')?.addEventListener('click', (e) => {
+  State.vanishMode = !State.vanishMode;
+  e.currentTarget.classList.toggle('active-toggle', State.vanishMode);
+  applyRoomTheme();
+});
+
+// Quiet Mode
+function updateQuietBtn() {
+  const btn = document.getElementById('btn-quiet-mode');
+  if (!btn) return;
+  btn.classList.toggle('active-toggle', State.quietMode);
+  btn.textContent = State.quietMode ? '🔕' : '🔔';
+}
+
+document.getElementById('btn-quiet-mode')?.addEventListener('click', () => {
+  State.quietMode = !State.quietMode;
+  localStorage.setItem('cnc_quiet_mode', State.quietMode ? '1' : '0');
+  updateQuietBtn();
+});
+
+// Chat Theme Picker
+document.getElementById('btn-chat-theme')?.addEventListener('click', () => {
+  document.getElementById('theme-modal').classList.remove('hidden');
+});
+
+document.querySelectorAll('[data-chat-theme]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    setRoomTheme(State.activeRoomId, btn.dataset.chatTheme);
+    applyRoomTheme();
+    document.getElementById('theme-modal').classList.add('hidden');
+  });
+});
+
+// Starred / Saved Messages Modal
+document.getElementById('btn-starred-msgs')?.addEventListener('click', () => {
+  const listEl = document.getElementById('starred-list');
+  const items = getStarredMessages();
+  listEl.innerHTML = items.length
+    ? items
+        .map(
+          (s) =>
+            `<div class="starred-item"><strong>${escapeHtml(s.author)}</strong>: ${escapeHtml(s.text)}</div>`
+        )
+        .join('')
+    : '<p class="subtitle">No starred messages yet. Click ⭐ on any message to save it here.</p>';
+  document.getElementById('starred-modal').classList.remove('hidden');
+});
+
+// QR Profile Card
+function drawProfileQR(handle) {
+  const canvas = document.getElementById('qr-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#25150E';
+  let seed = 0;
+  for (let i = 0; i < handle.length; i++) seed = (seed * 31 + handle.charCodeAt(i)) >>> 0;
+  const cells = 15;
+  const size = Math.floor(canvas.width / cells);
+  for (let r = 0; r < cells; r++) {
+    for (let c = 0; c < cells; c++) {
+      const isCorner = (r < 4 && c < 4) || (r < 4 && c >= cells - 4) || (r >= cells - 4 && c < 4);
+      const bit = ((seed >> ((r * cells + c) % 24)) ^ (r * 7 + c * 13)) & 1;
+      if (isCorner || bit) {
+        ctx.fillRect(c * size + 2, r * size + 2, size - 3, size - 3);
+      }
+    }
+  }
+}
+
+document.getElementById('btn-show-qr')?.addEventListener('click', () => {
+  document.getElementById('qr-handle-label').textContent = `@${State.user.userId}`;
+  drawProfileQR(State.user.userId);
+  document.getElementById('qr-modal').classList.remove('hidden');
+});
+
+document.getElementById('btn-copy-profile-link')?.addEventListener('click', () => {
+  const url = `${location.origin}${location.pathname}#dm_${State.user.userId}`;
+  navigator.clipboard?.writeText(url).catch(() => {});
+  alert(`Copied profile link:\n${url}`);
+});
+
+// Instagram Notes & 24h Stories (localStorage, auto-expire after 24h)
+function getActiveStories() {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const list = getJsonStore('cnc_stories', []).filter((s) => s.ts > cutoff);
+  setJsonStore('cnc_stories', list);
+  return list;
+}
+
+function renderStoriesAndNote() {
+  const noteLabel = document.getElementById('my-note-label');
+  if (noteLabel && State.user) {
+    const extras = getLocalProfileExtras();
+    noteLabel.textContent = extras.note ? extras.note.slice(0, 14) : 'Your Note';
+    noteLabel.title = extras.note || 'Click to set a 60-character note';
+  }
+  const storiesList = document.getElementById('stories-list');
+  if (!storiesList) return;
+  const stories = getActiveStories();
+  storiesList.innerHTML = '';
+  stories.forEach((st) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'story-bubble';
+    btn.innerHTML = `
+      <span class="story-ring ${st.closeFriends ? 'close-friends' : ''}">
+        <img src="${st.avatar || DEFAULT_AVATAR}" alt="story" />
+      </span>
+      <span class="story-name">${escapeHtml(st.authorName)}</span>
+    `;
+    btn.onclick = () => {
+      State.viewingStory = st;
+      document.getElementById('story-view-author').textContent = `${st.authorName} (@${st.userId})${st.closeFriends ? ' • 💚 Close Friends' : ''}`;
+      document.getElementById('story-view-body').innerHTML = `
+        ${st.photo ? `<img src="${st.photo}" alt="Story photo" />` : ''}
+        <p>${escapeHtml(st.caption || '')}</p>
+      `;
+      document.getElementById('story-view-modal').classList.remove('hidden');
+    };
+    storiesList.appendChild(btn);
+  });
+}
+
+document.getElementById('btn-add-note')?.addEventListener('click', () => {
+  const extras = getLocalProfileExtras();
+  const note = prompt('Share a short Note (up to 60 chars):', extras.note || '');
+  if (note === null) return;
+  saveLocalProfileExtras({ ...extras, note: note.trim().slice(0, 60) });
+  renderStoriesAndNote();
+});
+
+document.getElementById('btn-add-story')?.addEventListener('click', () => {
+  document.getElementById('story-modal').classList.remove('hidden');
+});
+
+document.getElementById('story-form')?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const caption = document.getElementById('story-text-input').value.trim();
+  const closeFriends = document.getElementById('story-close-friends').checked;
+  const photoFile = document.getElementById('story-photo-input').files[0];
+  let photo = '';
+  if (photoFile) {
+    photo = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.readAsDataURL(photoFile);
+    });
+  }
+  if (!caption && !photo) return;
+  const stories = getActiveStories();
+  stories.unshift({
+    id: 'st_' + Date.now(),
+    userId: State.user.userId,
+    authorName: State.user.name,
+    avatar: State.user.avatar,
+    caption,
+    photo,
+    closeFriends,
+    ts: Date.now(),
+  });
+  setJsonStore('cnc_stories', stories);
+  document.getElementById('story-text-input').value = '';
+  document.getElementById('story-photo-input').value = '';
+  document.getElementById('story-modal').classList.add('hidden');
+  renderStoriesAndNote();
+});
+
+document.getElementById('btn-story-reply')?.addEventListener('click', () => {
+  const st = State.viewingStory;
+  document.getElementById('story-view-modal').classList.add('hidden');
+  if (!st || st.userId === State.user.userId) return;
+  const pair = [State.user.userId, st.userId].sort().join('__');
+  State.viewMode = 'dm';
+  switchRoom(`dm_${pair}`);
+  const input = document.getElementById('message-input');
+  input.value = `Replied to your story: `;
+  input.focus();
+});
+
+if ('Notification' in window && Notification.permission === 'default') {
+  Notification.requestPermission().catch(() => {});
 }
 
 // Minimal snowfall + ice cream & cookie background animation
