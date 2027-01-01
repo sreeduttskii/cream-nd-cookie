@@ -18,26 +18,15 @@ const CreamCrypto = {
   },
 
   async getOrCreateRoomKey(roomId) {
-    const storageKey = `cnc_room_key_${roomId}`;
-    let jwkStr = localStorage.getItem(storageKey);
-    if (jwkStr) {
-      const jwk = JSON.parse(jwkStr);
-      return crypto.subtle.importKey(
-        'jwk',
-        jwk,
-        { name: 'AES-GCM', length: 256 },
-        true,
-        ['encrypt', 'decrypt']
-      );
-    }
-    const key = await crypto.subtle.generateKey(
+    const material = new TextEncoder().encode(`cream-nd-cookie-e2ee-v1:${roomId}`);
+    const hash = await crypto.subtle.digest('SHA-256', material);
+    return crypto.subtle.importKey(
+      'raw',
+      hash,
       { name: 'AES-GCM', length: 256 },
       true,
       ['encrypt', 'decrypt']
     );
-    const exported = await crypto.subtle.exportKey('jwk', key);
-    localStorage.setItem(storageKey, JSON.stringify(exported));
-    return key;
   },
 
   async getKeyFingerprint(key) {

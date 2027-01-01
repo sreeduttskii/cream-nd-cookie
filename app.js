@@ -149,10 +149,32 @@ async function enterApp(authUser) {
   authScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
   renderUserPanel();
+  await loadDirectMessages();
+  sb.channel('public:profiles')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'profiles' }, async () => {
+      await loadDirectMessages();
+      if (State.viewMode === 'dm') renderSidebar();
+    })
+    .subscribe();
   await loadServers();
   renderServers();
   renderSidebar();
   await switchRoom(State.activeRoomId);
+}
+
+async function loadDirectMessages() {
+  const baseDms = [
+    { id: 'dm_cookie_crew', name: 'Cookie Crew (Global)', icon: '🍪' },
+    { id: 'dm_cream_lounge', name: 'Cream Lounge', icon: '🥛' },
+  ];
+  const { data: profiles } = await sb.from('profiles').select('user_id, display_name');
+  const friendDms = (profiles || [])
+    .filter((p) => p.user_id && p.user_id !== State.user.userId)
+    .map((p) => {
+      const pair = [State.user.userId, p.user_id].sort().join('__');
+      return { id: `dm_${pair}`, name: `${p.display_name} (@${p.user_id})`, icon: '💬' };
+    });
+  State.dms = [...baseDms, ...friendDms];
 }
 
 document.getElementById('btn-logout').onclick = async () => {
@@ -434,7 +456,7 @@ document.getElementById('message-form').onsubmit = async (e) => {
   const key = await CreamCrypto.getOrCreateRoomKey(State.activeRoomId);
   const enc = await CreamCrypto.encryptText(key, text);
 
-  await sb.from('messages').insert({
+  const { error } = await sb.from('messages').insert({
     id: 'msg_' + Date.now() + '_' + Math.random().toString(36).slice(2),
     room_id: State.activeRoomId,
     sender_id: State.user.id,
@@ -444,6 +466,11 @@ document.getElementById('message-form').onsubmit = async (e) => {
     iv: enc.iv,
     ciphertext: enc.ciphertext,
   });
+  if (error) {
+    alert('Message failed to send: ' + error.message);
+  } else {
+    await renderMessages();
+  }
 };
 
 // FILE SHARING (UP TO 20MB)
