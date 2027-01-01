@@ -1618,6 +1618,189 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// 3D Cookie Catcher Mini-Game (HTML5 3D Perspective Projection)
+let gameAnimId = null;
+document.getElementById('btn-game-3d')?.addEventListener('click', () => {
+  document.getElementById('game-modal').classList.remove('hidden');
+  start3DCookieGame();
+});
+
+document.getElementById('btn-close-game')?.addEventListener('click', () => {
+  cancelAnimationFrame(gameAnimId);
+});
+
+function start3DCookieGame() {
+  const canvas = document.getElementById('game-3d-canvas');
+  const ctx = canvas.getContext('2d');
+  const hud = document.getElementById('game-score-label');
+
+  // 12x12 Arena Map (1 = wall, 0 = open)
+  const map = [
+    [1,1,1,1,1,1,1,1,1,1,1,1],
+    [1,0,0,0,0,0,0,0,0,0,0,1],
+    [1,0,1,1,0,0,0,0,1,1,0,1],
+    [1,0,1,0,0,0,0,0,0,1,0,1],
+    [1,0,0,0,0,1,1,0,0,0,0,1],
+    [1,0,0,0,0,1,1,0,0,0,0,1],
+    [1,0,1,0,0,0,0,0,0,1,0,1],
+    [1,0,1,1,0,0,0,0,1,1,0,1],
+    [1,0,0,0,0,0,0,0,0,0,0,1],
+    [1,1,1,1,1,1,1,1,1,1,1,1],
+  ];
+
+  let px = 2.5, py = 2.5, dir = 0, hp = 100, kills = 0, ammo = 12, muzzle = 0;
+  const keys = {};
+  const enemies = [
+    { x: 9.5, y: 2.5, hp: 3 },
+    { x: 9.5, y: 7.5, hp: 3 },
+    { x: 2.5, y: 7.5, hp: 3 },
+    { x: 6.5, y: 2.5, hp: 3 },
+  ];
+
+  const updateHud = () => {
+    hud.textContent = `Kills: ${kills} | HP: ${hp} | Ammo: ${ammo}/12 | WASD Move, Mouse Aim, Click Shoot, R Reload`;
+  };
+
+  window.onkeydown = (e) => {
+    keys[e.key.toLowerCase()] = true;
+    if (e.key.toLowerCase() === 'r') {
+      ammo = 12;
+      updateHud();
+    }
+  };
+  window.onkeyup = (e) => { keys[e.key.toLowerCase()] = false; };
+
+  canvas.onmousemove = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width - 0.5;
+    dir += nx * 0.12;
+  };
+
+  canvas.onclick = () => {
+    if (ammo <= 0 || hp <= 0) return;
+    ammo--;
+    muzzle = 4;
+    // Hitscan check against enemies near center crosshair
+    enemies.forEach((en) => {
+      const dx = en.x - px, dy = en.y - py;
+      const dist = Math.hypot(dx, dy);
+      let angleDiff = Math.atan2(dy, dx) - dir;
+      while (angleDiff > Math.PI) angleDiff -= Math.PI * 2;
+      while (angleDiff < -Math.PI) angleDiff += Math.PI * 2;
+      if (Math.abs(angleDiff) < 0.16 && dist < 8) {
+        en.hp--;
+        if (en.hp <= 0) {
+          kills++;
+          en.x = 2 + Math.random() * 8;
+          en.y = 2 + Math.random() * 6;
+          en.hp = 3;
+        }
+      }
+    });
+    updateHud();
+  };
+
+  function loop() {
+    if (document.getElementById('game-modal').classList.contains('hidden')) return;
+    const speed = 0.06;
+    let nx = px, ny = py;
+    if (keys['w'] || keys['arrowup']) { nx += Math.cos(dir) * speed; ny += Math.sin(dir) * speed; }
+    if (keys['s'] || keys['arrowdown']) { nx -= Math.cos(dir) * speed; ny -= Math.sin(dir) * speed; }
+    if (keys['a']) { nx += Math.sin(dir) * speed; ny -= Math.cos(dir) * speed; }
+    if (keys['d']) { nx -= Math.sin(dir) * speed; ny += Math.cos(dir) * speed; }
+    if (keys['arrowleft']) dir -= 0.05;
+    if (keys['arrowright']) dir += 0.05;
+    if (map[Math.floor(py)]?.[Math.floor(nx)] === 0) px = nx;
+    if (map[Math.floor(ny)]?.[Math.floor(px)] === 0) py = ny;
+
+    // Sky & Floor
+    ctx.fillStyle = '#25150E';
+    ctx.fillRect(0, 0, canvas.width, canvas.height / 2);
+    ctx.fillStyle = '#3A2218';
+    ctx.fillRect(0, canvas.height / 2, canvas.width, canvas.height / 2);
+
+    // 3D Raycasting Walls
+    const fov = Math.PI / 3;
+    const rays = 120;
+    const colW = canvas.width / rays;
+    const zBuf = [];
+    for (let i = 0; i < rays; i++) {
+      const ra = dir - fov / 2 + (i / rays) * fov;
+      let dist = 0.1;
+      while (dist < 12) {
+        const rx = px + Math.cos(ra) * dist;
+        const ry = py + Math.sin(ra) * dist;
+        if (map[Math.floor(ry)]?.[Math.floor(rx)] === 1) break;
+        dist += 0.05;
+      }
+      const corrDist = dist * Math.cos(ra - dir);
+      zBuf[i] = corrDist;
+      const wallH = Math.min(canvas.height, canvas.height / corrDist);
+      const shade = Math.max(40, Math.floor(212 - corrDist * 18));
+      ctx.fillStyle = `rgb(${shade}, ${Math.floor(shade * 0.65)}, ${Math.floor(shade * 0.35)})`;
+      ctx.fillRect(i * colW, (canvas.height - wallH) / 2, colW + 1, wallH);
+    }
+
+    // Move & Render 3D Enemy Bots
+    enemies.forEach((en) => {
+      const dx = px - en.x, dy = py - en.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 1.2) {
+        en.x += (dx / dist) * 0.015;
+        en.y += (dy / dist) * 0.015;
+      } else if (Math.random() < 0.02 && hp > 0) {
+        hp = Math.max(0, hp - 5);
+        updateHud();
+      }
+      let ang = Math.atan2(en.y - py, en.x - px) - dir;
+      while (ang > Math.PI) ang -= Math.PI * 2;
+      while (ang < -Math.PI) ang += Math.PI * 2;
+      if (Math.abs(ang) < fov / 1.5) {
+        const sx = (0.5 + ang / fov) * canvas.width;
+        const size = Math.min(180, 140 / dist);
+        const rayIdx = Math.floor(sx / colW);
+        if (!zBuf[rayIdx] || dist < zBuf[rayIdx]) {
+          ctx.font = `${Math.floor(size)}px sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('🍪', sx, canvas.height / 2 + size * 0.35);
+        }
+      }
+    });
+
+    // Crosshair & Muzzle Flash
+    ctx.strokeStyle = '#FFF8EE';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(canvas.width / 2 - 10, canvas.height / 2);
+    ctx.lineTo(canvas.width / 2 + 10, canvas.height / 2);
+    ctx.moveTo(canvas.width / 2, canvas.height / 2 - 10);
+    ctx.lineTo(canvas.width / 2, canvas.height / 2 + 10);
+    ctx.stroke();
+
+    if (muzzle > 0) {
+      muzzle--;
+      ctx.fillStyle = 'rgba(255, 210, 90, 0.7)';
+      ctx.beginPath();
+      ctx.arc(canvas.width / 2, canvas.height - 20, 26, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (hp <= 0) {
+      ctx.fillStyle = 'rgba(0,0,0,0.7)';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = '#FFF8EE';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(`GAME OVER — Kills: ${kills}`, canvas.width / 2, canvas.height / 2);
+      return;
+    }
+    gameAnimId = requestAnimationFrame(loop);
+  }
+  cancelAnimationFrame(gameAnimId);
+  updateHud();
+  loop();
+}
+
 // Minimal snowfall + ice cream & cookie background animation
 setInterval(() => {
   const treats = ['❄️', '❄️', '🍦', '🍨', '🍪'];

@@ -124,6 +124,7 @@
           <button id="btn-export-chat" class="action-btn" title="Export Chat (.txt)">📥</button>
           <button id="btn-font-size" class="action-btn" title="Toggle Font Size">Aa</button>
           <button id="btn-app-lock" class="action-btn" title="Set / Lock 4-Digit PIN">🔒</button>
+          <button id="btn-game-3d" class="action-btn" title="Play 3D Cookie Catcher">🎮</button>
           <button id="btn-theme-toggle" class="action-btn" title="Dark Chocolate Mode">🌙</button>
           <button id="btn-voice-call" class="action-btn" title="Start Voice Call">📞</button>
           <button id="btn-video-call" class="action-btn" title="Start Video Call">📹</button>
@@ -410,6 +411,18 @@
           <button type="submit" class="btn-primary">Schedule</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- MODAL: 3D FPS ARENA SHOOTER (COOKIESHOT 3D) -->
+  <div id="game-modal" class="modal hidden">
+    <div class="modal-card" style="max-width: 680px; text-align: center;">
+      <h3>🎮 CookieShot 3D (FPS Arena)</h3>
+      <p class="subtitle" id="game-score-label">Kills: 0 | HP: 100 | Ammo: 12/12 | WASD Move, Mouse Aim, Click Shoot, R Reload</p>
+      <canvas id="game-3d-canvas" width="620" height="360" style="width:100%; border-radius:14px; background:#1A0F0A; margin:10px 0; cursor:crosshair;"></canvas>
+      <div class="modal-actions">
+        <button type="button" class="btn-small" data-close="game-modal" id="btn-close-game">Close</button>
+      </div>
     </div>
   </div>
 
