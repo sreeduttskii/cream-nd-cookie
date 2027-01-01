@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CREAM nd COOKIE — Encrypted Chat & Calls</title>
+  <meta name="theme-color" content="#D4893F" />
+  <meta property="og:title" content="🍪 CREAM nd COOKIE" />
+  <meta property="og:description" content="Warm, cozy, end-to-end encrypted chat, voice & video calls." />
+  <meta property="og:type" content="website" />
+  <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- AUTH SCREEN -->
+  <div id="auth-screen" class="auth-screen">
+    <div class="auth-card">
+      <div class="brand-header">
+        <div class="cookie-logo">🍪</div>
+        <h1>CREAM nd COOKIE</h1>
+        <p class="subtitle">Warm, cozy, end-to-end encrypted chat, voice &amp; video</p>
+        <span class="e2ee-pill">🔒 E2EE Privacy Enabled</span>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tab-login" class="auth-tab active" type="button">Log In</button>
+        <button id="tab-signup" class="auth-tab" type="button">Sign Up</button>
+      </div>
+
+      <form id="login-form" class="auth-form">
+        <label>
+          User ID or Email
+          <input type="text" id="login-identifier" placeholder="@cookie_lover" required />
+        </label>
+        <label>
+          Password
+          <input type="password" id="login-password" placeholder="••••••••" required />
+        </label>
+        <button type="submit" class="btn-primary">Log In to CREAM nd COOKIE</button>
+      </form>
+
+      <form id="signup-form" class="auth-form hidden">
+        <label>
+          Display Name
+          <input type="text" id="signup-name" placeholder="Choco Chip" required />
+        </label>
+        <label>
+          User ID (unique handle)
+          <input type="text" id="signup-userid" placeholder="choco_chip" required />
+        </label>
+        <label>
+          Password
+          <input type="password" id="signup-password" placeholder="Create a strong password" required minlength="4" />
+        </label>
+        <button type="submit" class="btn-primary">Create Encrypted Account</button>
+      </form>
+
+      <p id="auth-error" class="auth-error hidden"></p>
+    </div>
+  </div>
+
+  <!-- MAIN APP -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- 1. SERVER RAIL -->
+    <aside class="server-rail">
+      <button id="btn-home-dms" class="server-icon active" title="Direct Messages &amp; Groups">🍪</button>
+      <div class="rail-divider"></div>
+      <div id="server-list" class="server-list"></div>
+      <button id="btn-create-server" class="server-icon add-btn" title="Create Server">+</button>
+    </aside>
+
+    <!-- 2. CHANNEL / DM SIDEBAR -->
+    <aside class="channel-sidebar">
+      <div class="sidebar-header">
+        <h2 id="sidebar-title">Direct Messages</h2>
+        <button id="btn-create-group" class="icon-btn" title="New Group / Channel">+</button>
+      </div>
+
+      <div id="channel-list" class="channel-list"></div>
+
+      <div class="user-panel">
+        <div class="user-avatar-wrap" id="btn-open-profile" title="Customize Profile">
+          <img id="current-user-avatar" class="avatar" src="" alt="Avatar" />
+          <span class="status-dot online"></span>
+        </div>
+        <div class="user-meta" id="btn-open-profile-text">
+          <div id="current-user-name" class="user-name">User</div>
+          <div id="current-user-id" class="user-id">@user</div>
+        </div>
+        <button id="btn-logout" class="icon-btn" title="Log Out">🚪</button>
+      </div>
+    </aside>
+
+    <!-- 3. MAIN CHAT AREA -->
+    <main class="chat-main">
+      <header class="chat-header">
+        <div class="chat-title-group">
+          <span id="chat-icon" class="chat-icon">#</span>
+          <div>
+            <h3 id="chat-title">general</h3>
+            <span id="chat-subtitle" class="chat-subtitle">🔒 End-to-End Encrypted</span>
+          </div>
+        </div>
+        <div class="chat-actions">
+          <button id="btn-voice-call" class="action-btn" title="Start Voice Call">📞</button>
+          <button id="btn-video-call" class="action-btn" title="Start Video Call">📹</button>
+          <button id="btn-screen-share" class="action-btn" title="Share Screen">🖥️</button>
+          <button id="btn-e2ee-info" class="action-btn" title="Encryption Info">🛡️</button>
+        </div>
+      </header>
+
+      <!-- ACTIVE CALL / SCREEN SHARE STAGE -->
+      <section id="call-stage" class="call-stage hidden">
+        <div class="call-videos">
+          <div class="video-tile">
+            <video id="local-video" autoplay muted playsinline></video>
+            <span class="video-label">You</span>
+          </div>
+          <div class="video-tile">
+            <video id="remote-video" autoplay playsinline></video>
+            <span class="video-label" id="remote-label">Peer / Preview</span>
+          </div>
+        </div>
+        <div class="call-controls">
+          <button id="btn-toggle-mic" class="call-ctrl-btn">🎙️ Mute</button>
+          <button id="btn-toggle-cam" class="call-ctrl-btn">📷 Cam</button>
+          <button id="btn-toggle-screen" class="call-ctrl-btn">🖥️ Screen</button>
+          <button id="btn-end-call" class="call-ctrl-btn hangup">End Call</button>
+        </div>
+      </section>
+
+      <!-- MESSAGES -->
+      <div id="message-feed" class="message-feed"></div>
+
+      <!-- COMPOSER -->
+      <footer class="composer-wrap">
+        <div id="voice-recording-bar" class="voice-recording-bar hidden">
+          <span class="rec-dot">●</span>
+          <span id="rec-timer">00:00</span>
+          <span>Recording encrypted voice note...</span>
+          <button id="btn-cancel-rec" class="btn-small" type="button">Cancel</button>
+          <button id="btn-send-rec" class="btn-small primary" type="button">Send Voice</button>
+        </div>
+
+        <form id="message-form" class="composer">
+          <input type="file" id="file-input" class="hidden" />
+          <button type="button" id="btn-attach-file" class="icon-btn" title="Share File (up to 20MB)">📎</button>
+          <input type="text" id="message-input" placeholder="Message #general (E2EE)..." autocomplete="off" />
+          <button type="button" id="btn-record-voice" class="icon-btn" title="Record Voice Message">🎙️</button>
+          <button type="submit" class="btn-send">Send</button>
+        </form>
+      </footer>
+    </main>
+  </div>
+
+  <!-- MODAL: PROFILE CUSTOMIZATION -->
+  <div id="profile-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Customize Profile</h3>
+      <form id="profile-form" class="modal-form">
+        <div class="profile-preview-row">
+          <img id="profile-preview-img" class="avatar large" src="" alt="Preview" />
+          <label class="btn-small">
+            Upload Photo
+            <input type="file" id="profile-photo-input" accept="image/*" class="hidden" />
+          </label>
+        </div>
+        <label>
+          Display Name
+          <input type="text" id="profile-name-input" required />
+        </label>
+        <label>
+          User ID
+          <input type="text" id="profile-userid-input" required />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-small" data-close="profile-modal">Cancel</button>
+          <button type="submit" class="btn-primary">Save Profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: CREATE SERVER / GROUP -->
+  <div id="create-modal" class="modal hidden">
+    <div class="modal-card">
+      <h3 id="create-modal-title">Create Server</h3>
+      <form id="create-form" class="modal-form">
+        <label>
+          Name
+          <input type="text" id="create-name-input" placeholder="Cookie Club" required />
+        </label>
+        <label>
+          Icon (Emoji)
+          <input type="text" id="create-icon-input" value="🍪" maxlength="4" />
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn-small" data-close="create-modal">Cancel</button>
+          <button type="submit" class="btn-primary">Create</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="supabase-config.js"></script>
+  <script src="crypto.js"></script>
+  <script src="webrtc.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
