@@ -171,9 +171,10 @@ async function enterApp(authUser) {
 }
 
 async function loadDirectMessages(filter = '') {
+  const myAiRoom = State.user ? `dm_cookie_ai_${State.user.userId}` : 'dm_cookie_ai';
   const baseDms = [
     { id: 'dm_cookie_crew', name: 'Cookie Crew (Global Group)', icon: '🍪' },
-    { id: 'dm_cookie_ai', name: 'Cookie AI (Chatbot)', icon: '🤖' },
+    { id: myAiRoom, name: 'Cookie AI (Private Bot)', icon: '🤖' },
   ];
   const { data: profiles } = await sb.from('profiles').select('user_id, display_name');
   const cleanFilter = filter.replace(/^@/, '');
@@ -489,23 +490,19 @@ document.getElementById('message-form').onsubmit = async (e) => {
   });
   if (error) {
     alert('Message failed to send: ' + error.message);
-  } else {
-    await renderMessages();
-    if (State.activeRoomId === 'dm_cookie_ai') {
-      const reply = getCookieAIReply(text);
-      const aiEnc = await CreamCrypto.encryptText(key, reply);
-      await sb.from('messages').insert({
-        id: 'msg_ai_' + Date.now(),
-        room_id: 'dm_cookie_ai',
-        sender_id: State.user.id,
-        sender_handle: 'cookie_ai',
-        sender_name: 'Cookie AI',
-        sender_avatar: DEFAULT_AVATAR,
-        iv: aiEnc.iv,
-        ciphertext: aiEnc.ciphertext,
-      });
-      await renderMessages();
-    }
+  } else if (State.activeRoomId === `dm_cookie_ai_${State.user.userId}`) {
+    const reply = getCookieAIReply(text);
+    const aiEnc = await CreamCrypto.encryptText(key, reply);
+    await sb.from('messages').insert({
+      id: 'msg_ai_' + Date.now(),
+      room_id: State.activeRoomId,
+      sender_id: State.user.id,
+      sender_handle: 'cookie_ai',
+      sender_name: 'Cookie AI',
+      sender_avatar: DEFAULT_AVATAR,
+      iv: aiEnc.iv,
+      ciphertext: aiEnc.ciphertext,
+    });
   }
 };
 
@@ -802,17 +799,19 @@ if (mobileMenuBtn) {
   };
 }
 
-// Falling ice cream & cookie background animation
+// Minimal falling ice cream & cookie background animation
 setInterval(() => {
-  const treats = ['🍦', '🍨', '🍪', '🧁'];
+  const treats = ['🍦', '🍨', '🍪'];
   const el = document.createElement('div');
   el.className = 'falling-treat';
   el.textContent = treats[Math.floor(Math.random() * treats.length)];
   el.style.left = Math.random() * 100 + 'vw';
-  el.style.animationDuration = 6 + Math.random() * 5 + 's';
+  el.style.fontSize = '18px';
+  el.style.opacity = '0.2';
+  el.style.animationDuration = 7 + Math.random() * 4 + 's';
   document.body.appendChild(el);
-  setTimeout(() => el.remove(), 11000);
-}, 1800);
+  setTimeout(() => el.remove(), 11500);
+}, 3500);
 
 // INIT SESSION
 (async () => {
