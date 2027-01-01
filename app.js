@@ -190,6 +190,10 @@ async function loadDirectMessages(filter = '') {
       return { id: `dm_${pair}`, name: `${p.display_name} (@${p.user_id})`, icon: '💬' };
     });
   State.dms = [...baseDms, ...friendDms];
+  if (cleanFilter && !friendDms.some((d) => d.name.toLowerCase().includes(`@${cleanFilter}`))) {
+    const pair = [State.user.userId, cleanFilter].sort().join('__');
+    State.dms.push({ id: `dm_${pair}`, name: `Chat with @${cleanFilter}`, icon: '💬' });
+  }
 }
 
 document.getElementById('btn-logout').onclick = async () => {
