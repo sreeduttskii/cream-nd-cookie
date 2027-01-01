@@ -172,8 +172,8 @@ async function enterApp(authUser) {
 
 async function loadDirectMessages(filter = '') {
   const baseDms = [
-    { id: 'dm_cookie_crew', name: 'Cookie Crew (Global)', icon: '🍪' },
-    { id: 'dm_cream_lounge', name: 'Cream Lounge', icon: '🥛' },
+    { id: 'dm_cookie_crew', name: 'Cookie Crew (Global Group)', icon: '🍪' },
+    { id: 'dm_cookie_ai', name: 'Cookie AI (Chatbot)', icon: '🤖' },
   ];
   const { data: profiles } = await sb.from('profiles').select('user_id, display_name');
   const cleanFilter = filter.replace(/^@/, '');
@@ -349,6 +349,8 @@ function updateChatHeader() {
 // ROOM SWITCHING & REALTIME MESSAGES
 async function switchRoom(roomId) {
   State.activeRoomId = roomId;
+  document.querySelector('.server-rail')?.classList.remove('open');
+  document.querySelector('.channel-sidebar')?.classList.remove('open');
   renderSidebar();
   CreamRTC.subscribeRoom(roomId);
 
@@ -489,8 +491,34 @@ document.getElementById('message-form').onsubmit = async (e) => {
     alert('Message failed to send: ' + error.message);
   } else {
     await renderMessages();
+    if (State.activeRoomId === 'dm_cookie_ai') {
+      const reply = getCookieAIReply(text);
+      const aiEnc = await CreamCrypto.encryptText(key, reply);
+      await sb.from('messages').insert({
+        id: 'msg_ai_' + Date.now(),
+        room_id: 'dm_cookie_ai',
+        sender_id: State.user.id,
+        sender_handle: 'cookie_ai',
+        sender_name: 'Cookie AI',
+        sender_avatar: DEFAULT_AVATAR,
+        iv: aiEnc.iv,
+        ciphertext: aiEnc.ciphertext,
+      });
+      await renderMessages();
+    }
   }
 };
+
+function getCookieAIReply(text) {
+  const t = text.toLowerCase();
+  if (t.includes('hi') || t.includes('hello') || t.includes('hey')) {
+    return `Hey ${State.user.name}! 🍪 Welcome to CREAM nd COOKIE. How can I help you today?`;
+  }
+  if (t.includes('help')) {
+    return 'You can chat in Cookie Crew (Global Group), search friends by @id to chat privately, send 20MB files, record voice notes, or start voice/video/screen-share calls!';
+  }
+  return `🍪 Cookie AI: I received your encrypted message ("${text}"). Everything here is E2EE!`;
+}
 
 // FILE SHARING (UP TO 20MB)
 document.getElementById('btn-attach-file').onclick = () => document.getElementById('file-input').click();
