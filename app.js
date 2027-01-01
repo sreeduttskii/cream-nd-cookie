@@ -104,11 +104,20 @@ document.getElementById('signup-form').onsubmit = async (e) => {
   }
 
   if (data.user) {
+    const photoFile = document.getElementById('signup-photo')?.files[0];
+    let avatarUrl = DEFAULT_AVATAR;
+    if (photoFile) {
+      avatarUrl = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(photoFile);
+      });
+    }
     await sb.from('profiles').upsert({
       id: data.user.id,
       user_id: userId,
       display_name: name,
-      avatar_url: DEFAULT_AVATAR,
+      avatar_url: avatarUrl,
     });
     await CreamCrypto.generateIdentityKeyPair();
     await enterApp(data.user);
@@ -799,19 +808,19 @@ if (mobileMenuBtn) {
   };
 }
 
-// Minimal falling ice cream & cookie background animation
+// Minimal snowfall + ice cream & cookie background animation
 setInterval(() => {
-  const treats = ['🍦', '🍨', '🍪'];
+  const treats = ['❄️', '❄️', '🍦', '🍨', '🍪'];
   const el = document.createElement('div');
   el.className = 'falling-treat';
   el.textContent = treats[Math.floor(Math.random() * treats.length)];
   el.style.left = Math.random() * 100 + 'vw';
-  el.style.fontSize = '18px';
-  el.style.opacity = '0.2';
+  el.style.fontSize = el.textContent === '❄️' ? '14px' : '18px';
+  el.style.opacity = '0.25';
   el.style.animationDuration = 7 + Math.random() * 4 + 's';
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 11500);
-}, 3500);
+}, 2200);
 
 // INIT SESSION
 (async () => {
